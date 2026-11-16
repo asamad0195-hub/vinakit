@@ -61,8 +61,31 @@ class Dependency:
         if self.module:
             try:
                 mod = importlib.import_module(self.module)
+            except ModuleNotFoundError as exc:
+                # Name the module that was actually missing, which is often
+                # NOT the one being probed. Meeko 0.8.0, for instance,
+                # imports gemmi, pandas and scipy at module load but declares
+                # none of them as dependencies, so a clean `pip install
+                # meeko` produces a package that cannot be imported. Saying
+                # only "meeko is not importable" sends the user to reinstall
+                # the one package that is already installed correctly.
+                missing = getattr(exc, "name", None)
+                if missing and missing.split(".")[0] != self.module.split(".")[0]:
+                    return False, (
+                        f"importing {self.module} failed: no module named "
+                        f"{missing!r}. That is a dependency of "
+                        f"{self.module}, not {self.module} itself -- install "
+                        f"{missing} as well."
+                    )
+                return False, f"not importable (no module named {missing!r})"
             except Exception as exc:
-                return False, f"not importable ({type(exc).__name__})"
+                detail = str(exc).strip().splitlines()
+                first = detail[0] if detail else ""
+                return False, (
+                    f"not importable ({type(exc).__name__}"
+                    + (f": {first}" if first else "")
+                    + ")"
+                )
             version = (
                 getattr(mod, "__version__", None)
                 or getattr(mod, "version", None)
