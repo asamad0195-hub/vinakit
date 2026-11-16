@@ -1,0 +1,364 @@
+# vinakit
+
+A command-line toolkit for AutoDock Vina virtual screening: receptor
+preparation, binding-site detection, ligand preparation, docking, and
+interaction analysis — with a cross-validation layer whose job is to catch
+the ways a docking run goes wrong *without* crashing.
+
+```
+receptor prep  →  grid box  →  ligand prep  →  dock  →  analyse
+```
+
+---
+
+## Why the validation layer exists
+
+A docking pipeline rarely fails loudly. It returns a well-formatted table of
+plausible numbers for a calculation that did not measure what you think it
+did. Every check in this toolkit was added because of a specific failure of
+that kind, and several were found by running it on real structures during
+development:
+
+| What went wrong | How it would have looked | Caught by |
+|---|---|---|
+| `MODELLER automodel` re-optimised the whole receptor, moving the observed backbone by **4.95 Å RMSD** (single atoms up to 20.7 Å) | A clean run "docked into 1M17" — except the binding site had moved | observed-region RMSD assertion; side chains are now truncated, not rebuilt |
+| An **aligning** RMSD in the redocking gate | A validation check that *cannot fail*: a correctly-shaped pose in the wrong place scores ~0 Å | verified empirically; `CalcRMS` / bare `obrms` only |
+| Open Babel appends added hydrogens as a trailing block, splitting every residue in two | Meeko rejects the receptor with a confusing error | atom-reordering pass |
+| Box sized to the co-crystal ligand, not the library | Vina silently discards protruding poses, so big compounds get truncated pose space and a confident wrong score | `box-vs-library` check |
+| `LE = ΔG / HAC` (wrong sign) | Negative "ligand efficiency"; sorting inverted against every published value | corrected to `−ΔG / HAC` |
+| Catalytic Zn/Mg stripped as a "heteroatom" | Ligands occupy the hole where the metal was, with reasonable-looking scores | metals near the box retained by default |
+| Dimorphite-DL API drift silently skipped protonation | A polyprotic diacid docked **neutral** at pH 7.4 | keyword probing + loud fallback |
+
+The guiding rule: **when the tool cannot work something out, it asks; when it
+cannot ask, it refuses rather than guessing.**
+
+---
+
+## Installation
+
+The toolkit deliberately tolerates being spread across more than one Python
+interpreter, because MODELLER and RDKit frequently cannot coexist.
+
+```bash
+python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+`--system-site-packages` matters: Open Babel's Python bindings are installed
+by Homebrew rather than pip, and PLIP needs them.
+
+### Non-pip dependencies
+
+```bash
+brew install autodock-vina open-babel
+```
+
+MODELLER needs a free academic licence key from
+<https://salilab.org/modeller/>. **You do not need it in the same
+environment as RDKit** — see below.
+
+### If `gemmi` fails to build (Python 3.13+)
+
+Meeko ≥0.8 and ProLIF both need `gemmi`, whose sdist pins
+`nanobind==2.4.0`, which has no wheel for newer Pythons:
+
+```bash
+.venv/bin/python -m pip install cmake ninja "nanobind>=3" scikit-build-core
+.venv/bin/python -m pip install --no-build-isolation gemmi
+```
+
+### Check what you have
+
+```bash
+.venv/bin/python -m vinakit doctor
+```
+
+This prints every backend, what it is used for, install instructions for
+anything missing, and a capability summary — then tells you which
+interpreter will run MODELLER.
+
+---
+
+## The multi-interpreter bridge
+
+MODELLER ships a compiled extension built against a specific CPython
+version, and its installer binds itself to whichever Python was current at
+install time — often older than the one RDKit needs. Rather than forcing the
+whole toolkit down to MODELLER's Python and giving up RDKit, `vinakit`
+discovers whichever interpreter can actually construct a `modeller.Environ()`
+and runs MODELLER work there as a subprocess:
+
+```
+Python interpreters discovered:
+  3.15.0   .venv/bin/python          [current]
+  3.9.6    /usr/bin/python3          [modeller 10.8]
+
+  MODELLER will run under /usr/bin/python3 (Python 3.9.6) via subprocess
+  bridge, because the current interpreter cannot import it.
+```
+
+Results come back on a sentinel-prefixed JSON line, because MODELLER writes a
+great deal of unsolicited text to stdout.
+
+---
+
+## Example: end-to-end run
+
+Four compounds against the EGFR kinase domain (PDB 1M17, the erlotinib
+complex):
+
+```bash
+cat > library.smi <<'EOF'
+C#Cc1cccc(Nc2ncnc3cc(OCCOC)c(OCCOC)cc23)c1  erlotinib
+COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1  gefitinib
+CC(=O)Oc1ccccc1C(=O)O  aspirin
+CN1C=NC2=C1C(=O)N(C)C(=O)N2C  caffeine
+EOF
+
+.venv/bin/python -m vinakit screen 1M17 --ligands library.smi -o run1
+```
+
+That one command fetches 1M17, reconciles SEQRES against ATOM records, plans
+and applies repairs, protonates, converts to PDBQT, finds the binding site,
+prepares the ligands in 3D, docks them in parallel, redocks the native
+ligand as a control, profiles the contacts, and writes the report.
+
+### What it produced
+
+```
+chain A: 312/333 residues observed, 21 missing in 3 gap(s)
+    N-terminal gap, 6 residues before A:672: GSHMAS      → TRIM
+    internal gap, 12 residues between A:964 and A:977    → REFUSED
+    C-terminal gap, 3 residues after A:995: QQG          → TRIM
+    chain break between A:964 and A:977 (4.64 A apart)
+37 atom(s) deposited with zero occupancy; treated as unobserved
+
+TRUNCATE 7 incomplete side chain(s) to ALA/GLY: A:730, A:725, A:961 ...
+DECISION: box centred on co-crystal ligand AQ4 A:999
+DECISION: box grown from (25.7, 16.0, 17.1) to (27.0, 27.0, 27.0)
+          — largest library ligand (gefitinib) spans 17.0 A
+```
+
+Note the 12-residue internal loop is **refused, not modelled**. A single
+template provides no restraint across a loop that long, so the result would
+be an invention with a plausible-looking DOPE score attached.
+
+Ranked results:
+
+| rank | ligand | affinity | sLE | SILE | lipo-corrected |
+|---|---|---|---|---|---|
+| 1 | gefitinib | −8.20 | 0.264 | 2.93 | 3.12 |
+| 3 | erlotinib | −7.08 | 0.244 | 2.58 | 1.76 |
+| 4 | caffeine | −5.60 | **0.400** | 2.53 | 5.11 |
+| 5 | aspirin | −5.54 | **0.426** | 2.56 | 4.06 |
+
+The two real EGFR inhibitors separate from the two non-binders by ~1.5
+kcal/mol. The table also shows why `sLE` must not be read alone: **aspirin
+has the best ligand efficiency while being the weakest binder**, purely
+because it is small. `SILE` compresses that distortion.
+
+Contacts recovered for the top poses are the textbook EGFR ATP-site
+residues — Lys721 (catalytic lysine, all ligands), Thr766 (gatekeeper),
+Met769 (hinge), Leu694/Leu820 (pocket roof and floor), Asp831 (DFG).
+
+### The redocking control
+
+```
+[PASS] redock-sampling: best of 8 mode(s) is 1.44 A from the crystal pose (mode 2)
+[FAIL] redock-scoring : mode 1 is 8.14 A from the crystal pose
+```
+
+These are reported **separately on purpose**, because conflating them is how
+a docking study overstates itself. Best-of-modes tests whether the *search*
+can find the native pose; mode 1 tests whether the *scoring function* ranks
+it first. Here sampling works and ranking does not — which is the honest and
+more important finding, since a screen depends entirely on ranking.
+
+---
+
+## Subcommands
+
+| Command | What it does |
+|---|---|
+| `doctor` | What is installed, what is missing, how to install it |
+| `init-config` | Write a commented example config file |
+| `prep-receptor` | Fetch, repair, protonate, convert to PDBQT |
+| `box` | Find the binding site, write a Vina config |
+| `prep-ligands` | 2D SDF/SMILES → 3D → PDBQT |
+| `dock` | Dock a prepared library against a prepared receptor |
+| `screen` | The whole pipeline |
+
+---
+
+## How the pipeline decides things
+
+### Receptor preparation
+
+SEQRES is reconciled against ATOM records by **global pairwise alignment**,
+not residue-number arithmetic — so a structure whose author renumbered the
+chain does not report phantom gaps. The parser handles insertion codes,
+negative and zero residue numbering, altloc collapsing **per residue**
+(per-atom collapsing produces chimeric side chains), zero-occupancy atoms as
+*unobserved*, MSE as a genuine chain member, chains with no SEQRES, UNK
+residues, and multi-model files. A geometric C–N chain-break check runs
+independently, and the two detectors are reconciled: if *n* missing residues
+would have to span more than ~3.8 Å each, the numbering is wrong and the gap
+is refused.
+
+Repair policy, deliberately conservative:
+
+- **Terminal tails: trimmed, never rebuilt.** One end is unrestrained, so
+  the conformation is arbitrary; a rebuilt tail either flops into solvent
+  (adding fake atoms and a fake charge) or drapes over the pocket, creating
+  contacts that then appear in the interaction matrix as if real.
+- **Internal loops ≤ 4 residues: rebuilt. Up to 8: rebuilt with a warning.
+  Longer: refused.** Loop accuracy from a single template collapses past
+  ~8–10 residues.
+- **Incomplete side chains: truncated to ALA/GLY, recorded per residue.**
+  Not rebuilt — see the table at the top. Nothing is invented and the
+  backbone is kept.
+- **Catalytic metals within 8 Å of the box are retained by default.** The
+  report also states plainly that Vina has no metal-coordination term, so a
+  metal-dependent site is qualitative at best.
+
+Protonation backends, in order of fidelity: PDBFixer → reduce → Meeko
+templates → Open Babel. Meeko's own templates rank **above** Open Babel
+because handing Meeko an Open Babel-protonated receptor made template
+matching fail for 18 residues on 1M17, where the same structure as heavy
+atoms failed for only 6 — the extra 12 were purely Open Babel's hydrogen
+naming. The report always says which path ran and what it does not do.
+
+### Grid box
+
+Priority: co-crystal ligand → SITE records / REMARK 800 → `--site-residues`
+→ blind (explicit request only).
+
+- Centre is the **bounding-box midpoint**, not the centroid: an
+  atom-weighted mean drifts towards whichever lobe has more atoms and, for
+  an elongated ligand, can fall outside the pocket.
+- Size is clamped by **volume** (≤ 27 000 Å³, preferably ≤ 12 000), not only
+  per axis — three axes under 30 Å can still blow the budget.
+- The box is grown if the largest library ligand would not fit.
+- Exhaustiveness is **scaled to the search volume**, because exhaustiveness
+  sets the number of Monte Carlo runs while the volume sets how thinly they
+  sample.
+- Several copies of a ligand are **never averaged** — that centres the box
+  between two real sites, i.e. in neither. You are asked which to use.
+- **Contact density** (protein heavy atoms within 4.5 Å per ligand heavy
+  atom) flags a site that is not actually enclosed — a surface patch, or a
+  pocket completed by a crystallographic symmetry mate the asymmetric unit
+  does not contain.
+
+### Ligand preparation
+
+RDKit sanitise → largest-fragment (salt stripping) → Dimorphite-DL protomers
+at pH ± 0.5 → stereoisomer enumeration for *unspecified* centres → ETKDGv3
+(seeded) → MMFF94 → Meeko PDBQT.
+
+Minimisation is kept for a specific reason: Vina samples torsions only, so
+bond lengths, bond angles and **ring conformations** come from the input and
+are frozen for the whole run. Undefined stereocentres are enumerated and
+flagged rather than silently resolved — the embedder would otherwise pick one
+diastereomer at random and report it as "the compound".
+
+### Docking
+
+Parallelised **across ligands** with `--cpu 1` per job, which is the opposite
+of Vina's own default and deliberate: `cpu` changes the number of Monte Carlo
+runs and therefore the result, so pinning it is what makes a fixed seed mean
+anything and keeps a screen internally comparable.
+
+---
+
+## Configuration
+
+```bash
+.venv/bin/python -m vinakit init-config vinakit.yaml
+.venv/bin/python -m vinakit screen --config vinakit.yaml
+```
+
+Precedence: `defaults.py` < config file < `VINAKIT_*` environment < CLI
+flags. The fully resolved configuration is written to
+`config.resolved.yaml` in the output directory, so a run can be repeated
+exactly and a reader can see what was actually used rather than what was
+typed.
+
+Every scientific constant lives in [`vinakit/defaults.py`](vinakit/defaults.py)
+with its rationale, so disagreeing with a default is a one-file change.
+
+---
+
+## Interactive behaviour
+
+By default the tool asks when a choice would change the science: which model
+in an NMR ensemble, which chains to keep, which of several bound ligands
+marks the site, whether to repair a given gap. Every prompt shows the default
+it would otherwise take, so interactive and non-interactive runs agree.
+
+`--non-interactive` takes those defaults and logs each as a `DECISION` line.
+Site selection is the exception: with no ligand, no SITE record and no
+`--site-residues`, a non-interactive run **fails** rather than quietly
+falling back to blind docking over the whole protein. `--strict` promotes
+validation warnings to failures.
+
+---
+
+## Output
+
+```
+run1/
+  summary.txt                        human-readable report
+  results.csv / .xlsx                ranked table, all modes, metrics
+  interaction_matrix.csv             residues × ligands
+  interaction_matrix_types.csv       which interaction types
+  interaction_matrix_residue_frequency.csv
+  vina.conf                          box, with provenance as comments
+  config.resolved.yaml               exactly what was used
+  logs/vinakit-<timestamp>.log       full record, DECISION lines
+  receptor/                          every intermediate
+  ligands/  docked/  poses/  redock/
+  ligands/failed_ligands.tsv         what was skipped and why
+```
+
+`summary.txt` closes with a **"what this run does not establish"** section:
+no ranking ability without retrospective enrichment, no absolute affinities,
+a rigid receptor from one structure, and waters stripped unless kept.
+
+---
+
+## Known limitations
+
+- **Retrospective enrichment is measured, but outside the package.** Whether
+  the scoring function separates actives from inactives is tested by the
+  harness in [`validation/`](validation/README.md), not by `vinakit` itself —
+  a user screening a novel target has no confirmed actives to benchmark with,
+  and shipping `vinakit enrich` would invite benchmarking against the handful
+  they already know. The harness selects actives across Butina-clustered
+  analogue series, re-matches DUD-E decoys to the chosen subset, and reports
+  ROC-AUC, EF, RIE and BEDROC with bootstrap intervals against
+  **structure-free null rankings** (heavy-atom count, MW, cLogP). It runs on
+  CI, sharded across runners, because the full benchmark is 20 core-hours of
+  docking. See `validation/README.md` for the result and for what it does not
+  establish.
+- **Rigid receptor, single structure.** No `--flex`, no ensemble docking.
+- **No biological-assembly construction.** `REMARK 350` is not applied, so a
+  site formed at a chain interface may be half-open in the asymmetric unit.
+  Contact density flags the symptom.
+- **No tautomer enumeration.** Dimorphite-DL does protonation states, not
+  1,3-H shifts (keto–enol, amidine, triazole), which change the
+  donor/acceptor pattern Vina's H-bond term keys on.
+- **No pKa prediction.** PDB2PQR + PROPKA would be the right addition.
+- **No water retention logic.** Waters are stripped unless named explicitly;
+  conserved bridging waters are a real part of many sites.
+- **Vina Python bindings unused on macOS arm64** — they need a Boost/SWIG
+  build that generally fails. The binary is equally correct, just with
+  per-job process overhead.
+- **Meeko receptor preparation is strict.** Cofactors without a chemical
+  template must be supplied one, stripped, or routed through
+  `--pdbqt-backend obabel`.
+
+## Licence and attribution
+
+This toolkit orchestrates tools it does not include. Please cite AutoDock
+Vina, RDKit, Meeko, MODELLER, Open Babel, ProLIF and PLIP as their authors
+ask. MODELLER requires its own licence key.

@@ -1,0 +1,142 @@
+vinakit run summary
+========================================================================
+
+========================================================================
+RECEPTOR PREPARATION
+========================================================================
+source              : 1M17
+model used          : 1
+chains kept         : A
+altloc policy       : occupancy (2 residue(s) resolved)
+waters removed      : 20
+zero-occupancy atoms: 37 removed
+heteroatoms removed : AQ4 x1
+gap repair          : 2 terminal tail(s) left unmodelled; 1 gap(s) refused
+protonation         : meeko at pH 7.4
+  detail            : hydrogens are added by Meeko from its own residue templates during PDBQT conversion, in the standard states for roughly neutral pH (Asp/Glu deprotonated, Lys/Arg protonated, His neutral). It does NOT select histidine tautomers from the local environment and is NOT pH-aware, but atom names and counts are correct by construction
+PDBQT writer        : meeko
+  atoms             : 2983
+  total charge      : -8.000
+WARNING             : 6 residue(s) truncated to ALA/GLY because their side chains were incompletely observed: A:730 LYS->ALA, A:961 GLU->GLY, A:962 ARG->GLY, A:963 MET->GLY, A:978 MET->GLY, A:994 ILE->GLY
+WARNING             : gap not repaired: internal gap in chain A, 12 residue(s) between A:964 and A:977: LPSPTDSNFYRA
+
+========================================================================
+GRID BOX
+========================================================================
+box source   : ligand
+  detail     : AQ4 A:999: 29 heavy atoms
+  centre     :   21.697    0.303   52.093
+  size       :   27.023   27.023   27.023  (19733 A^3)
+  rec. exhaustiveness: 24
+  lining res : A:694, A:695, A:702, A:719, A:721, A:738, A:742, A:764, A:765, A:766, A:767, A:768 and 8 more
+  clamp      : y grown from 14.7 to 16.0 A (minimum)
+  clamp      : grown to 27.0 A for the library
+
+========================================================================
+LIGAND PREPARATION
+========================================================================
+input molecules     : 4
+prepared states     : 5
+failed              : 0
+PDBQT writer        : meeko
+protomer enumeration: Dimorphite-DL at pH 7.4 +/- 0.5
+  note              : 1 extra state(s) came from protomer/stereoisomer enumeration. Results are grouped by input compound in the report.
+
+========================================================================
+RESULTS
+========================================================================
+ligands docked successfully : 5
+ligands failed              : 0
+best affinity              : -7.96 kcal/mol
+median affinity            : -7.12 kcal/mol
+within 1.0 kcal/mol of best : 3 ligand(s) (60%)
+    These are not distinguishable from one another by Vina. Treat the
+    top of the list as an unordered shortlist, not a ranking.
+
+========================================================================
+TOP 3 HITS
+========================================================================
+rank  ligand                              affinity    sLE   SILE   lipo  HAC  rot
+---------------------------------------------------------------------------------
+   1  gefitinib [protomer 1/2]               -7.96  0.257   2.84   1.54   31    8
+   2  gefitinib [protomer 2/2]               -7.82  0.252   2.79   2.85   31    8
+   3  erlotinib                              -7.12  0.245   2.59   1.79   29   10
+
+Metric definitions:
+  affinity  Vina score in kcal/mol. An empirical score, NOT a free energy
+            of binding. Correlation with measured affinity on standard
+            benchmarks is modest and the error is several kcal/mol.
+  sLE       score-derived ligand efficiency, -score/heavy atoms, in
+            kcal/mol per heavy atom. Positive; higher is better. Do NOT
+            compare against the experimental LE >= 0.3 heuristic, which
+            applies to measured free energies.
+  SILE      size-independent LE, -score/HAC^0.3. Fairer than sLE across
+            a library mixing fragments and leads.
+  lipo      -score/1.37 - cLogP. Penalises large lipophilic molecules
+            that score well purely on buried hydrophobic surface, which
+            is Vina's dominant artefact.
+
+========================================================================
+POCKET ENGAGEMENT
+========================================================================
+3 pose(s) analysed; 16 residue(s) engaged.
+
+Most frequently engaged residues:
+  A:694         3 ligand(s) (100%)  vdwcontact
+  A:702         3 ligand(s) (100%)  hydrophobic, vdwcontact
+  A:721         3 ligand(s) (100%)  hydrophobic
+  A:769         3 ligand(s) (100%)  hbond_acceptor, vdwcontact
+  A:695         2 ligand(s) ( 67%)  vdwcontact
+  A:820         2 ligand(s) ( 67%)  vdwcontact
+  A:773         2 ligand(s) ( 67%)  hbond_acceptor, vdwcontact
+  A:831         2 ligand(s) ( 67%)  vdwcontact
+  A:699         1 ligand(s) ( 33%)  vdwcontact
+  A:766         1 ligand(s) ( 33%)  vdwcontact
+  A:738         1 ligand(s) ( 33%)  vdwcontact
+  A:767         1 ligand(s) ( 33%)  vdwcontact
+  A:830         1 ligand(s) ( 33%)  vdwcontact
+  A:764         1 ligand(s) ( 33%)  hydrophobic, vdwcontact
+  A:770         1 ligand(s) ( 33%)  vdwcontact
+
+CAVEAT: this matrix is computed over docked poses, so it reflects what
+the scoring function favours. It is not experimental evidence of binding.
+
+========================================================================
+CROSS-VALIDATION
+========================================================================
+checks: 10 passed, 4 warning(s), 1 failure(s), 0 skipped
+  [ok  ] resolution: resolution 2.60 A
+  [WARN] sequence-completeness: 21 residue(s) unobserved across 3 gap(s)
+           -> Gaps near the binding site matter; distant ones do not. Check the per-gap repair plan.
+  [ok  ] receptor-pdbqt-atoms: 2983 atoms
+  [ok  ] receptor-pdbqt-hydrogens: nonpolar hydrogens are merged, as Vina expects
+  [ok  ] receptor-pdbqt-types: all atom types are valid
+  [ok  ] receptor-pdbqt-rigid: no torsion records: rigid receptor
+  [WARN] box-volume: search volume 19733 A^3 is above the 12000 A^3 preferred for a screen
+           -> Use exhaustiveness >= 24 and confirm convergence with seed replicates.
+  [ok  ] box-vs-library: every axis holds the largest library ligand (27.0 A needed)
+  [WARN] ranking-resolution: 3 of 5 ligand(s) score within 1.0 kcal/mol of the best (60%)
+           -> Vina cannot distinguish these compounds from one another. Treat the top of the list as an unordered shortlist, carry forward a generous cutoff, and do not interpret small score differences.
+  [ok  ] pose-in-box-gefitinib [protomer 1/2]: 5.11 A clearance from the nearest box face
+  [ok  ] pose-in-box-gefitinib [protomer 2/2]: 4.78 A clearance from the nearest box face
+  [ok  ] pose-in-box-erlotinib: 5.45 A clearance from the nearest box face
+  [ok  ] redock-sampling: best of 8 mode(s) is 1.44 A from the crystal pose (mode 2)
+  [FAIL] redock-scoring: mode 1 is 8.14 A from the crystal pose (top-ranked pose is not the native one)
+           -> Sampling found the native pose but the scoring function did not rank it first, so rankings from this screen are unreliable. Consider --scoring vinardo, and treat the hit list as a shortlist for rescoring rather than a ranking.
+  [WARN] redock-interpretation: a successful redock does not validate a prospective screen
+           -> Self-docking into a holo structure whose side chains were refined with this very ligand present is the easiest possible test; 70-90% success is routine. It validates the box, the file-format plumbing, and that sampling can reach the native minimum. It says nothing about ranking ability, which is what a screen depends on. Only enrichment against actives plus property-matched decoys tests that.
+
+========================================================================
+WHAT THIS RUN DOES NOT ESTABLISH
+========================================================================
+* Ranking ability. Nothing here tests whether the scoring function
+  separates actives from inactives. That needs retrospective
+  enrichment against known actives plus property-matched decoys
+  (ROC-AUC, and early enrichment: EF1%, BEDROC).
+* Absolute affinity. Vina scores are not free energies and should not be
+  quoted as predicted binding constants.
+* Receptor flexibility. The receptor was rigid, from a single
+  structure. Pocket side chains with alternate conformations or high
+  B-factors are a known source of error.
+* Water-mediated binding. Waters were stripped unless explicitly kept;
+  conserved bridging waters are a real part of many binding sites.

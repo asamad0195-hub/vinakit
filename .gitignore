@@ -1,0 +1,18 @@
+# Python environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# vinakit caches and run outputs
+.vinakit-cache/
+run-*/
+
+# Validation harness working directories. CI regenerates all of this; the
+# only committed inputs are validation/data/ and the receptor in example-run/.
+validation/enrichment-run/
+validation/smoke/
+validation/*.out
+
+# macOS
+.DS_Store

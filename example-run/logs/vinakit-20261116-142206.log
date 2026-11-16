@@ -1,0 +1,136 @@
+2026-11-16 14:22:06 INFO     vinakit                      ========================================================================
+2026-11-16 14:22:06 INFO     vinakit                      vinakit 0.1.0
+2026-11-16 14:22:06 INFO     vinakit                      started  : 2026-11-16 08:52:06 UTC
+2026-11-16 14:22:06 INFO     vinakit                      command  : /Users/abdussamad/Library/CloudStorage/OneDrive-Personal/ILBS/Claude/weekend project/vinakit/__main__.py screen 1M17 --ligands testdata/egfr.smi -o run-final --non-interactive -n 3 -e 16
+2026-11-16 14:22:06 INFO     vinakit                      cwd      : /Users/abdussamad/Library/CloudStorage/OneDrive-Personal/ILBS/Claude/weekend project
+2026-11-16 14:22:06 INFO     vinakit                      platform : Darwin 27.2.0 (arm64)
+2026-11-16 14:22:06 INFO     vinakit                      python   : 3.15.0
+2026-11-16 14:22:06 INFO     vinakit                      executable: /Users/abdussamad/Library/CloudStorage/OneDrive-Personal/ILBS/Claude/weekend project/.venv/bin/python
+2026-11-16 14:22:06 INFO     vinakit                      ------------------------------------------------------------------------
+2026-11-16 14:22:06 INFO     vinakit                      dependency versions:
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] RDKit                        2026.09.2
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] NumPy                        2.5.5
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] pandas                       3.1.1
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] PyYAML                       6.0.3
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] AutoDock Vina (binary)       AutoDock Vina v1.2.7
+2026-11-16 14:22:09 INFO     vinakit                        [--  ] AutoDock Vina (Python bindings) not importable (ModuleNotFoundError)
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Meeko                        0.8.0
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Open Babel (Python bindings) 3.2.1
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Open Babel (obabel CLI)      /opt/homebrew/bin/obabel
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Open Babel obrms             /opt/homebrew/bin/obrms
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Biopython                    1.88
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] MODELLER                     10.8 via /usr/bin/python3 (Python 3.9.6)
+2026-11-16 14:22:09 INFO     vinakit                        [--  ] PDBFixer                     not importable (ModuleNotFoundError)
+2026-11-16 14:22:09 INFO     vinakit                        [--  ] reduce                       not on PATH
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Dimorphite-DL                2.1.0
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] ProLIF                       2.2.3
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] MDAnalysis                   2.11.0
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] PLIP                         
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] openpyxl                     3.1.5
+2026-11-16 14:22:09 INFO     vinakit                        [ok  ] Rich                         
+2026-11-16 14:22:09 INFO     vinakit                      ------------------------------------------------------------------------
+2026-11-16 14:22:09 INFO     vinakit                      Python interpreters discovered:
+2026-11-16 14:22:09 INFO     vinakit                        3.15.0   /Users/abdussamad/Library/CloudStorage/OneDrive-Personal/ILBS/Claude/weekend project/.venv/bin/python  [current]
+2026-11-16 14:22:09 INFO     vinakit                        3.9.6    /usr/bin/python3  [modeller 10.8]
+2026-11-16 14:22:09 INFO     vinakit                        3.14.7   /usr/local/bin/python3
+2026-11-16 14:22:09 INFO     vinakit                      
+2026-11-16 14:22:09 INFO     vinakit                        MODELLER will run under /usr/bin/python3 (Python 3.9.6) via subprocess bridge, because the current interpreter (Python 3.15.0) cannot import it.
+2026-11-16 14:22:09 INFO     vinakit                      ========================================================================
+2026-11-16 14:22:09 INFO     vinakit.pdbio                fetching https://files.rcsb.org/download/1M17.pdb.gz
+2026-11-16 14:22:09 INFO     vinakit.pdbio                cached to run-final/.cache/1M17.pdb
+2026-11-16 14:22:09 INFO     vinakit.pipeline             structure summary:
+2026-11-16 14:22:09 INFO     vinakit.pipeline               experiment: X-RAY DIFFRACTION, 2.60 A
+2026-11-16 14:22:09 INFO     vinakit.pipeline               chain A: 312/333 residues observed, 21 missing in 3 gap(s)
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   N-terminal gap in chain A, 6 residue(s) before A:672: GSHMAS
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   internal gap in chain A, 12 residue(s) between A:964 and A:977: LPSPTDSNFYRA
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   C-terminal gap in chain A, 3 residue(s) after A:995: QQG
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   chain break between A:964 and A:977 (4.64 A apart)
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   6 residue(s) with no side chain at all: A:725, A:961, A:962, A:963, A:978, A:994
+2026-11-16 14:22:09 INFO     vinakit.pipeline                   1 residue(s) with missing side-chain atoms: A:730(CD/CE/CG/NZ)
+2026-11-16 14:22:09 INFO     vinakit.pipeline               2 residue(s) have alternate conformations: A:751, A:831
+2026-11-16 14:22:09 INFO     vinakit.pipeline               37 atom(s) deposited with zero occupancy; treated as unobserved
+2026-11-16 14:22:09 INFO     vinakit.pipeline               20 water molecules
+2026-11-16 14:22:09 INFO     vinakit.pipeline               heteroatoms: AQ4 x1
+2026-11-16 14:22:09 INFO     vinakit.gridbox              DECISION: box centred on co-crystal ligand AQ4 A:999 -- a single drug-like bound ligand was found, which is the strongest available evidence of the binding site
+2026-11-16 14:22:09 DEBUG    vinakit.gridbox              contact density 2.00 for AQ4 A:999: site looks enclosed
+2026-11-16 14:22:09 INFO     vinakit.pipeline             grid box:
+2026-11-16 14:22:09 INFO     vinakit.pipeline               box source   : ligand
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 detail     : AQ4 A:999: 29 heavy atoms
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 centre     :   21.697    0.303   52.093
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 size       :   25.709   16.000   17.099  (7034 A^3)
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 rec. exhaustiveness: 16
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 lining res : A:694, A:695, A:702, A:719, A:721, A:738, A:742, A:764, A:765, A:766, A:767, A:768 and 8 more
+2026-11-16 14:22:09 INFO     vinakit.pipeline                 clamp      : y grown from 14.7 to 16.0 A (minimum)
+2026-11-16 14:22:09 INFO     vinakit.validate             [PASS] resolution: resolution 2.60 A
+2026-11-16 14:22:09 WARNING  vinakit.validate             [WARN] sequence-completeness: 21 residue(s) unobserved across 3 gap(s)
+2026-11-16 14:22:09 WARNING  vinakit.validate                       remedy: Gaps near the binding site matter; distant ones do not. Check the per-gap repair plan.
+2026-11-16 14:22:09 INFO     vinakit.receptor             DECISION: truncated 6 incomplete side chain(s) -- these residues were missing side-chain heavy atoms, which no PDBQT writer can type. The observed atoms and backbone are kept; the unobserved side chain is not invented. Affected: A:730 LYS->ALA, A:961 GLU->GLY, A:962 ARG->GLY, A:963 MET->GLY, A:978 MET->GLY, A:994 ILE->GLY
+2026-11-16 14:22:09 INFO     vinakit.receptor             DECISION: dropped 37 zero-occupancy atom(s) -- these atoms appear in the file but were not experimentally observed; keeping them would create contacts with side chains that are not really there
+2026-11-16 14:22:09 DEBUG    vinakit.pdbio                wrote 2460 atoms to run-final/receptor/receptor_clean.pdb
+2026-11-16 14:22:09 INFO     vinakit.pipeline             gap repair plan:
+2026-11-16 14:22:09 INFO     vinakit.pipeline               TRIM     N-terminal gap in chain A, 6 residue(s) before A:672: GSHMAS
+2026-11-16 14:22:09 INFO     vinakit.pipeline                        N-terminal tail of 6 residues is longer than the 0-residue limit. Its free end is unrestrained, so a rebuilt tail would be invented geometry that can drift into the binding site. Leaving it unmodelled is safer and costs docking nothing.
+2026-11-16 14:22:09 INFO     vinakit.pipeline               REFUSE   internal gap in chain A, 12 residue(s) between A:964 and A:977: LPSPTDSNFYRA
+2026-11-16 14:22:09 INFO     vinakit.pipeline                        internal loop of 12 residues exceeds the 8-residue limit. A single template provides no restraint across a loop this long, so the result would be a guess with a plausible-looking DOPE score. Use a dedicated loop-modelling protocol, or raise --max-loop if you accept the risk.
+2026-11-16 14:22:09 INFO     vinakit.pipeline               TRIM     C-terminal gap in chain A, 3 residue(s) after A:995: QQG
+2026-11-16 14:22:09 INFO     vinakit.pipeline                        C-terminal tail of 3 residues is longer than the 0-residue limit. Its free end is unrestrained, so a rebuilt tail would be invented geometry that can drift into the binding site. Leaving it unmodelled is safer and costs docking nothing.
+2026-11-16 14:22:09 INFO     vinakit.pipeline               TRUNCATE 7 incomplete side chain(s) to ALA/GLY: A:730, A:725, A:961, A:962, A:963, A:978, A:994
+2026-11-16 14:22:09 INFO     vinakit.pipeline                        not rebuilt: automodel would re-optimise the whole structure, and an invented side chain in the pocket becomes a fictitious interaction partner
+2026-11-16 14:22:09 WARNING  vinakit.prompt               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+2026-11-16 14:22:09 WARNING  vinakit.prompt               ! REFUSED: internal gap in chain A, 12 residue(s) between A:964 and A:977: LPSPTDSNFYRA
+2026-11-16 14:22:09 WARNING  vinakit.prompt               ! internal loop of 12 residues exceeds the 8-residue limit. A single template provides no restraint across a loop this long, so the result would be a guess with a plausible-looking DOPE score. Use a dedicated loop-modelling protocol, or raise --max-loop if you accept the risk.
+2026-11-16 14:22:09 WARNING  vinakit.prompt               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+2026-11-16 14:22:09 INFO     vinakit.receptor             DECISION: protonation backend = meeko -- hydrogens are added by Meeko from its own residue templates during PDBQT conversion, in the standard states for roughly neutral pH (Asp/Glu deprotonated, Lys/Arg protonated, His neutral). It does NOT select histidine tautomers from the local environment and is NOT pH-aware, but atom names and counts are correct by construction
+2026-11-16 14:22:09 INFO     vinakit.receptor             receptor hydrogens will be added by Meeko from its residue templates during PDBQT conversion
+2026-11-16 14:22:09 INFO     vinakit.receptor             DECISION: receptor PDBQT writer = meeko -- Meeko is the reference implementation and assigns AutoDock atom types consistently with the ligand side
+2026-11-16 14:22:10 DEBUG    vinakit.pdbio                wrote 29 atoms to run-final/receptor/native_AQ4.pdb
+2026-11-16 14:22:10 INFO     vinakit.validate             [PASS] receptor-pdbqt-atoms: 2983 atoms
+2026-11-16 14:22:10 INFO     vinakit.validate             [PASS] receptor-pdbqt-hydrogens: nonpolar hydrogens are merged, as Vina expects
+2026-11-16 14:22:10 INFO     vinakit.validate             [PASS] receptor-pdbqt-types: all atom types are valid
+2026-11-16 14:22:10 INFO     vinakit.validate             [PASS] receptor-pdbqt-rigid: no torsion records: rigid receptor
+2026-11-16 14:22:11 DEBUG    vinakit.ligprep              gefitinib expanded to 2 state(s): protomer 1/2, protomer 2/2
+2026-11-16 14:22:12 DEBUG    vinakit.ligprep              gefitinib [protomer 1/2]: 1/10 conformers did not converge in 500 iterations; the best available was kept
+2026-11-16 14:22:13 INFO     vinakit.ligprep              DECISION: prepared 5 ligand state(s) from 4 input molecule(s) -- 0 failure(s) were skipped; protomer backend: Dimorphite-DL at pH 7.4 +/- 0.5
+2026-11-16 14:22:13 INFO     vinakit.pipeline             ligand preparation:
+2026-11-16 14:22:13 INFO     vinakit.pipeline               input molecules     : 4
+2026-11-16 14:22:13 INFO     vinakit.pipeline               prepared states     : 5
+2026-11-16 14:22:13 INFO     vinakit.pipeline               failed              : 0
+2026-11-16 14:22:13 INFO     vinakit.pipeline               PDBQT writer        : meeko
+2026-11-16 14:22:13 INFO     vinakit.pipeline               protomer enumeration: Dimorphite-DL at pH 7.4 +/- 0.5
+2026-11-16 14:22:13 INFO     vinakit.pipeline                 note              : 1 extra state(s) came from protomer/stereoisomer enumeration. Results are grouped by input compound in the report.
+2026-11-16 14:22:13 INFO     vinakit.pipeline             largest library ligand (gefitinib_protomer2of2) spans 17.0 A on its longest axis; with 5.0 A padding per side the box needs at least 27.0 A per axis to hold it without clipping
+2026-11-16 14:22:13 INFO     vinakit.pipeline             DECISION: box grown from (25.7, 16.0, 17.1) to (27.0, 27.0, 27.0) -- largest library ligand (gefitinib_protomer2of2) spans 17.0 A on its longest axis; with 5.0 A padding per side the box needs at least 27.0 A per axis to hold it without clipping. Vina discards protruding poses without reporting an error, so an undersized box would score the largest compounds on truncated pose space.
+2026-11-16 14:22:13 WARNING  vinakit.validate             [WARN] box-volume: search volume 19733 A^3 is above the 12000 A^3 preferred for a screen
+2026-11-16 14:22:13 WARNING  vinakit.validate                       remedy: Use exhaustiveness >= 24 and confirm convergence with seed replicates.
+2026-11-16 14:22:13 INFO     vinakit.validate             [PASS] box-vs-library: every axis holds the largest library ligand (27.0 A needed)
+2026-11-16 14:22:13 INFO     vinakit.gridbox              wrote Vina config to run-final/vina.conf
+2026-11-16 14:22:13 INFO     vinakit.docking              DECISION: docking 5 ligand(s) with 5 worker(s) x 1 CPU each (backend: binary) -- 10 CPUs detected. Parallelising across ligands rather than within each job: Vina's cpu setting changes the number of Monte Carlo runs and therefore the scores, so it is pinned at 1 to keep the screen internally comparable.
+2026-11-16 14:24:01 WARNING  vinakit.validate             [WARN] ranking-resolution: 3 of 5 ligand(s) score within 1.0 kcal/mol of the best (60%)
+2026-11-16 14:24:01 WARNING  vinakit.validate                       remedy: Vina cannot distinguish these compounds from one another. Treat the top of the list as an unordered shortlist, carry forward a generous cutoff, and do not interpret small score differences.
+2026-11-16 14:24:01 INFO     vinakit.validate             [PASS] pose-in-box-gefitinib [protomer 1/2]: 5.11 A clearance from the nearest box face
+2026-11-16 14:24:01 INFO     vinakit.validate             [PASS] pose-in-box-gefitinib [protomer 2/2]: 4.78 A clearance from the nearest box face
+2026-11-16 14:24:01 INFO     vinakit.validate             [PASS] pose-in-box-erlotinib: 5.45 A clearance from the nearest box face
+2026-11-16 14:24:01 INFO     vinakit.receptor             DECISION: protonation backend = obabel -- assigns protonation states from per-group rules at the requested pH; it does NOT optimise histidine tautomers, does NOT consider local hydrogen-bonding, and does NOT rebuild missing heavy atoms
+2026-11-16 14:24:01 INFO     vinakit.receptor             reordered 311 residue(s) whose atoms were split across the file (Open Babel appends added hydrogens as a trailing block rather than interleaving them)
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+2026-11-16 14:24:01 WARNING  vinakit.prompt               ! Hydrogens were placed by Open Babel at pH 7.4.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               ! Open Babel applies per-functional-group rules without looking at the local environment. In particular:
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !   * Histidine tautomers (HID/HIE/HIP) are NOT optimised. His is the most common hydrogen-bond donor/acceptor in binding sites, and the wrong tautomer flips a donor into an acceptor.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !   * Asn/Gln amide flips are NOT corrected.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !   * Residues coordinating a metal are NOT special-cased; a metal-bound His or Cys is usually deprotonated, and Open Babel will protonate it anyway.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !   * Missing heavy atoms are NOT rebuilt.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               ! For a careful single-target study, install PDBFixer (conda) or reduce (brew) and re-run. For ranking a large library this is usually tolerable, but any hydrogen-bond interaction reported at a histidine should be treated as provisional.
+2026-11-16 14:24:01 WARNING  vinakit.prompt               !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+2026-11-16 14:24:01 INFO     vinakit.pipeline             wrote run-final/receptor/receptor_for_analysis.pdb with explicit hydrogens for interaction analysis. The docked receptor itself was protonated by Meeko's templates; this copy exists only so ProLIF/PLIP can perceive donors, acceptors and charged groups.
+2026-11-16 14:24:01 INFO     vinakit.interactions         DECISION: interaction backend = prolif -- ProLIF produces a residue x ligand fingerprint natively, which is what the frequency matrix needs
+2026-11-16 14:24:04 INFO     vinakit.pipeline             native ligand reference: bond orders from the PDB component dictionary (AQ4_ideal.sdf)
+2026-11-16 14:24:05 INFO     vinakit.ligprep              DECISION: prepared 1 ligand state(s) from 1 input molecule(s) -- 0 failure(s) were skipped; protomer backend: disabled
+2026-11-16 14:26:10 INFO     vinakit.validate             [PASS] redock-sampling: best of 8 mode(s) is 1.44 A from the crystal pose (mode 2)
+2026-11-16 14:26:10 ERROR    vinakit.validate             [FAIL] redock-scoring: mode 1 is 8.14 A from the crystal pose (top-ranked pose is not the native one)
+2026-11-16 14:26:10 ERROR    vinakit.validate                       remedy: Sampling found the native pose but the scoring function did not rank it first, so rankings from this screen are unreliable. Consider --scoring vinardo, and treat the hit list as a shortlist for rescoring rather than a ranking.
+2026-11-16 14:26:10 WARNING  vinakit.validate             [WARN] redock-interpretation: a successful redock does not validate a prospective screen
+2026-11-16 14:26:10 WARNING  vinakit.validate                       remedy: Self-docking into a holo structure whose side chains were refined with this very ligand present is the easiest possible test; 70-90% success is routine. It validates the box, the file-format plumbing, and that sampling can reach the native minimum. It says nothing about ranking ability, which is what a screen depends on. Only enrichment against actives plus property-matched decoys tests that.
+2026-11-16 14:26:10 INFO     vinakit.report               wrote run-final/results.csv (5 rows)
+2026-11-16 14:26:10 INFO     vinakit.report               wrote run-final/results.xlsx
+2026-11-16 14:26:10 INFO     vinakit.report               wrote interaction matrix: 3 ligand(s) x 16 residue(s)
+2026-11-16 14:26:10 INFO     vinakit.report               wrote summary report to run-final/summary.txt

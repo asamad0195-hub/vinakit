@@ -1,0 +1,482 @@
+"""
+Protein-ligand interaction analysis.
+
+Two backends. ProLIF is primary because it produces a residue x ligand
+fingerprint natively, which is exactly the shape the interaction-frequency
+matrix needs. PLIP is the fallback and the cross-check.
+
+Three things worth knowing about the output
+-------------------------------------------
+
+1. **The two backends will disagree, and that is mostly definitional.**
+   ProLIF and PLIP use different distance and angle cutoffs for the same
+   interaction names. A hydrophobic contact at 4.4 A is inside one tool's
+   cutoff and outside the other's. Disagreement is therefore not evidence
+   of a bug, and `cross_check` reports it as a definitional difference
+   rather than an error.
+
+2. **Both need correct bond orders and explicit hydrogens on the receptor.**
+   Feeding either tool a PDBQT, or a receptor whose bonds were perceived
+   from coordinates, makes charged-group perception fail -- and then salt
+   bridges silently vanish from the results. The protonated PDB from the
+   preparation step is the right input, never the PDBQT.
+
+3. **The matrix describes docked poses.** It summarises what the scoring
+   function favoured, not what is known to bind.
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Sequence
+
+from . import deps
+from .logging_setup import get_logger, log_decision
+
+log = get_logger("interactions")
+
+#: Canonical interaction-type names, so the two backends can be compared.
+HBOND_DONOR = "hbond_donor"
+HBOND_ACCEPTOR = "hbond_acceptor"
+HYDROPHOBIC = "hydrophobic"
+PI_STACKING = "pi_stacking"
+PI_CATION = "pi_cation"
+SALT_BRIDGE = "salt_bridge"
+HALOGEN = "halogen"
+WATER_BRIDGE = "water_bridge"
+METAL = "metal"
+
+#: ProLIF interaction class -> canonical name.
+_PROLIF_MAP = {
+    "HBDonor": HBOND_DONOR,
+    "HBAcceptor": HBOND_ACCEPTOR,
+    "Hydrophobic": HYDROPHOBIC,
+    "PiStacking": PI_STACKING,
+    "FaceToFace": PI_STACKING,
+    "EdgeToFace": PI_STACKING,
+    "PiCation": PI_CATION,
+    "CationPi": PI_CATION,
+    "Cationic": SALT_BRIDGE,
+    "Anionic": SALT_BRIDGE,
+    "XBDonor": HALOGEN,
+    "XBAcceptor": HALOGEN,
+    "MetalDonor": METAL,
+    "MetalAcceptor": METAL,
+    "WaterBridge": WATER_BRIDGE,
+}
+
+#: PLIP report section -> canonical name.
+_PLIP_MAP = {
+    "hydrophobic_contacts": HYDROPHOBIC,
+    "hbonds_ldon": HBOND_DONOR,
+    "hbonds_pdon": HBOND_ACCEPTOR,
+    "pistacking": PI_STACKING,
+    "pication_laro": PI_CATION,
+    "pication_paro": PI_CATION,
+    "saltbridge_lneg": SALT_BRIDGE,
+    "saltbridge_pneg": SALT_BRIDGE,
+    "halogen_bonds": HALOGEN,
+    "water_bridges": WATER_BRIDGE,
+    "metal_complexes": METAL,
+}
+
+
+@dataclass
+class InteractionSet:
+    """Interactions for one pose."""
+
+    ligand_name: str
+    backend: str
+    #: residue label -> set of canonical interaction types.
+    by_residue: dict[str, set[str]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def n_residues(self) -> int:
+        return len(self.by_residue)
+
+    @property
+    def n_interactions(self) -> int:
+        return sum(len(types) for types in self.by_residue.values())
+
+    def types_present(self) -> set[str]:
+        out: set[str] = set()
+        for types in self.by_residue.values():
+            out |= types
+        return out
+
+    def summary(self) -> str:
+        if not self.by_residue:
+            return f"{self.ligand_name}: no interactions detected"
+        parts = []
+        for interaction_type in sorted(self.types_present()):
+            residues = sorted(
+                label
+                for label, types in self.by_residue.items()
+                if interaction_type in types
+            )
+            parts.append(f"{interaction_type}: {', '.join(residues)}")
+        return f"{self.ligand_name} ({self.backend}) -- " + "; ".join(parts)
+
+
+def choose_backend(preference: str = "auto") -> str:
+    """Pick an interaction backend."""
+    if preference in {"prolif", "plip"}:
+        deps.require(preference, reason=f"analyse contacts with {preference}")
+        return preference
+    if preference == "both":
+        return "both"
+
+    if deps.have("prolif"):
+        return "prolif"
+    if deps.have("plip"):
+        return "plip"
+
+    raise deps.MissingDependency(
+        "No interaction-analysis backend is available. Install one of:\n"
+        "  ProLIF (preferred): python -m pip install prolif\n"
+        "  PLIP              : python -m pip install plip\n"
+        "ProLIF is preferred because it produces the residue x ligand "
+        "fingerprint matrix directly."
+    )
+
+
+# ---------------------------------------------------------------------------
+# ProLIF
+# ---------------------------------------------------------------------------
+
+
+def analyse_prolif(
+    receptor_pdb: Path,
+    pose_sdf: Path,
+    ligand_name: str,
+) -> InteractionSet:
+    """Analyse one pose with ProLIF.
+
+    `receptor_pdb` must be the **protonated PDB**, not the PDBQT: ProLIF
+    needs real bond orders and explicit hydrogens to perceive charged groups,
+    and without them salt bridges disappear silently.
+    """
+    deps.require("prolif", reason="compute an interaction fingerprint")
+    import MDAnalysis as mda  # noqa: PLC0415
+    import prolif  # noqa: PLC0415
+
+    result = InteractionSet(ligand_name=ligand_name, backend="prolif")
+
+    universe = mda.Universe(str(receptor_pdb))
+    protein = universe.select_atoms("protein")
+    if protein.n_atoms == 0:
+        result.notes.append("no protein atoms found by MDAnalysis")
+        return result
+
+    protein_mol = prolif.Molecule.from_mda(protein)
+
+    supplier = prolif.sdf_supplier(str(pose_sdf))
+    fingerprint = prolif.Fingerprint()
+    # n_jobs=1 forces the in-process path. ProLIF's parallel path pickles
+    # work through dill, which reads CPython's `co_lnotab` code attribute --
+    # removed in Python 3.12 -- so on a newer interpreter the multiprocess
+    # route fails with "'code' object has no attribute 'co_lnotab'". One
+    # pose at a time is cheap anyway; parallelism here is across ligands.
+    fingerprint.run_from_iterable(
+        supplier, protein_mol, progress=False, n_jobs=1
+    )
+
+    frame = fingerprint.to_dataframe()
+    # Columns are a MultiIndex of (ligand, protein_residue, interaction).
+    for column in frame.columns:
+        try:
+            _ligand, residue, interaction = column
+        except ValueError:
+            continue
+        if not frame[column].any():
+            continue
+        canonical = _PROLIF_MAP.get(str(interaction), str(interaction).lower())
+        label = _normalise_residue_label(str(residue))
+        result.by_residue.setdefault(label, set()).add(canonical)
+
+    return result
+
+
+def _normalise_residue_label(raw: str) -> str:
+    """Turn a backend's residue label into the canonical 'CHAIN:RESNUM'.
+
+    ProLIF emits 'TYR38.A', PLIP emits '38A' or ('38', 'A'). Both become
+    'A:38' so the two can be compared and so labels match the rest of the
+    toolkit.
+    """
+    text = raw.strip()
+
+    # ProLIF: RESNAME<resid>.<chain>
+    match = re.match(r"^([A-Za-z]{1,3})?(-?\d+)([A-Za-z]?)\.?([A-Za-z0-9])?$", text)
+    if match:
+        _resname, number, icode, chain = match.groups()
+        chain = chain or "A"
+        return f"{chain}:{number}{icode or ''}"
+
+    if ":" in text:
+        return text
+
+    return text
+
+
+# ---------------------------------------------------------------------------
+# PLIP
+# ---------------------------------------------------------------------------
+
+
+def analyse_plip(
+    complex_pdb: Path,
+    ligand_name: str,
+    *,
+    ligand_resname: str = "LIG",
+) -> InteractionSet:
+    """Analyse one pose with PLIP.
+
+    PLIP takes a single PDB containing both receptor and ligand, with the
+    ligand as HETATM.
+    """
+    deps.require("plip", reason="profile protein-ligand interactions")
+    from plip.structure.preparation import PDBComplex  # noqa: PLC0415
+
+    result = InteractionSet(ligand_name=ligand_name, backend="plip")
+
+    complex_structure = PDBComplex()
+    complex_structure.load_pdb(str(complex_pdb))
+    complex_structure.analyze()
+
+    for key, site in complex_structure.interaction_sets.items():
+        if ligand_resname not in key:
+            continue
+
+        for attribute, canonical in _PLIP_MAP.items():
+            for interaction in getattr(site, attribute, []) or []:
+                residue_number = getattr(interaction, "resnr", None)
+                chain = getattr(interaction, "reschain", None) or "A"
+                if residue_number is None:
+                    continue
+                label = f"{chain}:{residue_number}"
+                result.by_residue.setdefault(label, set()).add(canonical)
+
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Format conversion for the analysis tools
+# ---------------------------------------------------------------------------
+
+
+def pose_to_sdf(pose_pdbqt: Path, out_sdf: Path) -> Optional[Path]:
+    """Convert a pose PDBQT to SDF with bond orders intact.
+
+    Meeko's reader carries the templates assigned at preparation time, so it
+    is tried first. Open Babel is the fallback and re-perceives bonds from
+    geometry, which is less reliable for charged groups -- recorded in the
+    log when it happens.
+    """
+    out_sdf = Path(out_sdf)
+    out_sdf.parent.mkdir(parents=True, exist_ok=True)
+
+    if deps.have("meeko") and deps.have("rdkit"):
+        try:
+            from rdkit import Chem  # noqa: PLC0415
+            from meeko import PDBQTMolecule, RDKitMolCreate  # noqa: PLC0415
+
+            pdbqt_mol = PDBQTMolecule.from_file(
+                str(pose_pdbqt), skip_typing=True
+            )
+            mols = RDKitMolCreate.from_pdbqt_mol(pdbqt_mol)
+            for mol in mols:
+                if mol is None:
+                    continue
+                writer = Chem.SDWriter(str(out_sdf))
+                writer.write(mol)
+                writer.close()
+                return out_sdf
+        except Exception as exc:
+            log.debug(
+                "Meeko could not convert %s to SDF (%s); falling back to "
+                "Open Babel",
+                pose_pdbqt.name,
+                exc,
+            )
+
+    import shutil  # noqa: PLC0415
+    import subprocess  # noqa: PLC0415
+
+    if shutil.which("obabel"):
+        proc = subprocess.run(
+            ["obabel", str(pose_pdbqt), "-O", str(out_sdf)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and out_sdf.exists():
+            log.debug(
+                "converted %s with Open Babel; bond orders were re-perceived "
+                "from geometry, so charged-group detection may be less "
+                "reliable than via Meeko",
+                pose_pdbqt.name,
+            )
+            return out_sdf
+
+    return None
+
+
+def build_complex_pdb(
+    receptor_pdb: Path,
+    pose_pdbqt: Path,
+    out_pdb: Path,
+    *,
+    ligand_resname: str = "LIG",
+) -> Path:
+    """Concatenate receptor and pose into one PDB for PLIP."""
+    out_pdb = Path(out_pdb)
+    out_pdb.parent.mkdir(parents=True, exist_ok=True)
+
+    lines: list[str] = []
+    for line in Path(receptor_pdb).read_text().splitlines():
+        if line[:6] in ("ATOM  ", "HETATM") or line[:3] == "TER":
+            lines.append(line)
+
+    serial = 90000
+    for line in Path(pose_pdbqt).read_text().splitlines():
+        if line[:6] not in ("ATOM  ", "HETATM"):
+            continue
+        serial += 1
+        # PDBQT carries AutoDock types in the element columns, which a PDB
+        # reader misinterprets, so the record is rebuilt with the ligand
+        # residue name and a distinct chain.
+        name = line[12:16]
+        element = line[12:16].strip().lstrip("0123456789")[:1]
+        lines.append(
+            f"HETATM{serial:5d} {name}{' '}{ligand_resname:>3s} Z"
+            f"{1:4d}{' '}   {line[30:38]}{line[38:46]}{line[46:54]}"
+            f"{1.00:6.2f}{0.00:6.2f}          {element:>2s}"
+        )
+
+    lines.append("END")
+    out_pdb.write_text("\n".join(lines) + "\n")
+    return out_pdb
+
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+
+
+def analyse_poses(
+    receptor_pdb: Path,
+    poses: Sequence[tuple[str, Path]],
+    outdir: Path,
+    *,
+    backend: str = "auto",
+) -> tuple[dict[str, dict[str, set[str]]], list[InteractionSet]]:
+    """Analyse several poses.
+
+    `poses` is a sequence of (ligand_name, pose_pdbqt).
+
+    Returns (matrix_input, per_pose_results) where matrix_input maps ligand
+    name -> residue label -> interaction types, ready for
+    report.interaction_matrix.
+    """
+    chosen = choose_backend(backend)
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    log_decision(
+        log,
+        f"interaction backend = {chosen}",
+        {
+            "prolif": "ProLIF produces a residue x ligand fingerprint "
+            "natively, which is what the frequency matrix needs",
+            "plip": "PLIP is used because ProLIF is unavailable; the matrix "
+            "is assembled from its per-interaction output",
+            "both": "both backends are run so their results can be compared",
+        }[chosen],
+    )
+
+    matrix: dict[str, dict[str, set[str]]] = {}
+    results: list[InteractionSet] = []
+
+    for ligand_name, pose_path in poses:
+        backends = ["prolif", "plip"] if chosen == "both" else [chosen]
+        per_pose: list[InteractionSet] = []
+
+        for one in backends:
+            try:
+                if one == "prolif":
+                    sdf = pose_to_sdf(
+                        pose_path, outdir / f"{Path(pose_path).stem}.sdf"
+                    )
+                    if sdf is None:
+                        log.warning(
+                            "could not convert %s to SDF; skipping ProLIF",
+                            Path(pose_path).name,
+                        )
+                        continue
+                    analysis = analyse_prolif(receptor_pdb, sdf, ligand_name)
+                else:
+                    complex_pdb = build_complex_pdb(
+                        receptor_pdb,
+                        pose_path,
+                        outdir / f"{Path(pose_path).stem}_complex.pdb",
+                    )
+                    analysis = analyse_plip(complex_pdb, ligand_name)
+                per_pose.append(analysis)
+                results.append(analysis)
+            except Exception as exc:
+                log.warning(
+                    "%s analysis failed for %s: %s", one, ligand_name, exc
+                )
+
+        if not per_pose:
+            continue
+
+        # When both ran, the union is reported and the disagreement noted.
+        combined: dict[str, set[str]] = defaultdict(set)
+        for analysis in per_pose:
+            for label, types in analysis.by_residue.items():
+                combined[label] |= types
+        matrix[ligand_name] = dict(combined)
+
+        if len(per_pose) == 2:
+            _log_cross_check(per_pose[0], per_pose[1])
+
+    return matrix, results
+
+
+def _log_cross_check(first: InteractionSet, second: InteractionSet) -> None:
+    """Report backend disagreement as definitional, not as a bug."""
+    only_first = set(first.by_residue) - set(second.by_residue)
+    only_second = set(second.by_residue) - set(first.by_residue)
+    shared = set(first.by_residue) & set(second.by_residue)
+
+    if not only_first and not only_second:
+        log.info(
+            "%s: %s and %s agree on all %d engaged residue(s)",
+            first.ligand_name,
+            first.backend,
+            second.backend,
+            len(shared),
+        )
+        return
+
+    log.info(
+        "%s: %s and %s agree on %d residue(s); %s found %d more, %s found "
+        "%d more. ProLIF and PLIP use different distance and angle cutoffs "
+        "for the same interaction names, so some disagreement is a "
+        "definitional difference rather than an error.",
+        first.ligand_name,
+        first.backend,
+        second.backend,
+        len(shared),
+        first.backend,
+        len(only_first),
+        second.backend,
+        len(only_second),
+    )

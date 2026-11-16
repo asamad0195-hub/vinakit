@@ -1,0 +1,98 @@
+# vinakit requirements
+# =====================
+#
+# Install into a virtual environment created with --system-site-packages,
+# so that Open Babel's Python bindings (installed by Homebrew, not pip) are
+# visible:
+#
+#     python3 -m venv --system-site-packages .venv
+#     .venv/bin/python -m pip install -r requirements.txt
+#
+# See README.md for the full environment notes. The short version: this
+# toolkit deliberately supports being spread across more than one Python
+# interpreter, because MODELLER and RDKit frequently cannot coexist.
+
+
+# --- required ---------------------------------------------------------
+
+rdkit>=2024.3            # ligand handling, embedding, MMFF, descriptors
+biopython>=1.81          # sequence alignment for SEQRES/ATOM reconciliation
+numpy>=1.24
+pandas>=2.0
+pyyaml>=6.0
+
+# Meeko writes Vina-ready PDBQT with correct torsion trees. Versions below
+# 0.8 import `rdkit.six`, which modern RDKit no longer ships, so 0.8 is the
+# effective floor. 0.8+ requires gemmi (see the build note below).
+meeko>=0.8
+
+# gemmi is a dependency of both Meeko >=0.8 and ProLIF. On Python 3.15 it
+# has no wheel and its sdist pins nanobind==2.4.0, which also has no 3.15
+# wheel, so the build fails under pip's isolated build environment. Build it
+# against the newer nanobind instead:
+#
+#     python -m pip install cmake ninja "nanobind>=3" scikit-build-core
+#     python -m pip install --no-build-isolation gemmi
+#
+gemmi>=0.6
+
+
+# --- strongly recommended --------------------------------------------
+
+# Interaction fingerprints. ProLIF gives a native residue x ligand matrix,
+# which is what the interaction-frequency report is built from.
+prolif>=2.0
+MDAnalysis>=2.7
+
+# Second interaction backend, used as a fallback and as a cross-check.
+# Needs Open Babel's Python bindings (not pip-installable: brew install
+# open-babel, then use --system-site-packages as above).
+plip>=2.3
+
+# Ligand protonation-state enumeration at a target pH.
+dimorphite-dl>=2.0
+
+scipy>=1.10               # spatial queries for contact analysis
+openpyxl>=3.1             # .xlsx report output
+XlsxWriter>=3.1           # .xlsx formatting
+rich>=13.0                # readable console output and progress bars
+tqdm>=4.65
+
+
+# --- not installable with pip ----------------------------------------
+#
+# These are detected at runtime and the toolkit degrades gracefully without
+# them. `vinakit doctor` reports exactly what is present.
+#
+# AutoDock Vina (the docking engine itself)
+#     brew install autodock-vina
+#   or download a binary from
+#     https://github.com/ccsb-scripps/AutoDock-Vina/releases
+#   The Python bindings (`pip install vina`) need Boost and SWIG and
+#   usually fail to build on macOS arm64; the binary is used instead and
+#   is equally correct, just with per-job subprocess overhead.
+#
+# Open Babel + Python bindings (file conversion, pH-aware protonation,
+# symmetry-corrected RMSD via obrms)
+#     brew install open-babel
+#
+# MODELLER (rebuilding missing residues and side chains)
+#     https://salilab.org/modeller/  -- free academic licence key required.
+#   MODELLER's compiled extension is built for specific CPython versions.
+#   Its macOS installer binds it to whichever Python was current at install
+#   time, which is often *older* than the one RDKit needs. vinakit handles
+#   this by discovering whichever interpreter can import MODELLER and
+#   running MODELLER steps there as a subprocess, so you do NOT need
+#   MODELLER and RDKit in the same environment.
+#
+# PDBFixer + OpenMM (best-quality missing-atom rebuilding and pH-aware
+# protonation)
+#     conda install -c conda-forge pdbfixer
+#   OpenMM has no PyPI wheel at all, so this path requires conda. Without
+#   it, protonation falls back to Open Babel, which does not optimise
+#   histidine tautomers or rebuild missing heavy atoms. vinakit says which
+#   path it used and warns about what was lost.
+#
+# reduce (hydrogen placement with His/Asn/Gln flip optimisation)
+#     brew install brewsci/bio/reduce
+#   Better than Open Babel for protonation; second choice after PDBFixer.

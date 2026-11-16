@@ -1,0 +1,229 @@
+name: Retrospective enrichment benchmark
+
+# Runs the validation harness in validation/ on CI instead of a laptop.
+#
+# Docking is embarrassingly parallel across ligands, so the work is sharded
+# across runners: select once, then N runners each prepare and dock every Nth
+# compound, then one job merges the shards and computes the metrics.
+#
+# Shape of the run with the defaults below (30 actives x 50 decoys = 1530
+# compounds at exhaustiveness 16, measured at ~48 s per ligand on one core):
+#   1530 x 48 s = 20.4 core-hours of docking
+#   20 shards x 4 vCPU = 80 cores  ->  ~15-25 min wall clock
+#
+# Nothing here touches the vinakit package. The receptor PDBQT and the grid
+# box are taken verbatim from example-run/, so what is benchmarked is exactly
+# the protocol that shipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      n_actives:
+        description: "Number of actives to select"
+        default: "30"
+      decoys_per_active:
+        description: "Decoys per active"
+        default: "50"
+      exhaustiveness:
+        description: "Vina exhaustiveness (production run used 16)"
+        default: "16"
+      n_shards:
+        description: "Runners to shard docking across (max 20 concurrent on the free plan)"
+        default: "20"
+
+permissions:
+  contents: read
+
+env:
+  VINA_VERSION: "1.2.7"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # --------------------------------------------------------------------
+  # Selection runs exactly once. It clusters the whole active set and
+  # property-matches decoys against the chosen subset, so it has to see
+  # everything; sharding it would produce a different, uncontrolled
+  # benchmark on every runner.
+  # --------------------------------------------------------------------
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install selection dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "rdkit==2025.3.3" "numpy>=2" "scipy>=1.14"
+
+      - name: Verify the metrics before trusting any number they produce
+        working-directory: validation
+        run: python test_enrichment_metrics.py
+
+      - name: Select actives and property-matched decoys
+        working-directory: validation
+        run: |
+          python enrichment.py --outdir enrichment-run --seed 42 select \
+            --actives data/egfr_actives.ism \
+            --decoys data/egfr_decoys.ism \
+            --n-actives ${{ inputs.n_actives }} \
+            --decoys-per-active ${{ inputs.decoys_per_active }}
+
+      - name: Build the shard matrix
+        id: plan
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = int("${{ inputs.n_shards }}")
+          print("shards=" + json.dumps(list(range(n))))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: selection
+          path: |
+            validation/enrichment-run/actives.smi
+            validation/enrichment-run/decoys.smi
+            validation/enrichment-run/selection.json
+          retention-days: 7
+
+  # --------------------------------------------------------------------
+  # One shard per runner: prepare its slice, dock its slice. Each shard
+  # uploads only its affinities, not its poses -- 1500 output PDBQTs are
+  # not worth the artifact storage when the metrics need only the scores.
+  # --------------------------------------------------------------------
+  dock:
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.select.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install ligand-prep dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "rdkit==2025.3.3" "meeko==0.8.0" "numpy>=2"
+
+      - name: Install AutoDock Vina
+        run: |
+          set -euo pipefail
+          url="https://github.com/ccsb-scripps/AutoDock-Vina/releases/download/v${VINA_VERSION}/vina_${VINA_VERSION}_linux_x86_64"
+          curl -fsSL --retry 3 -o /tmp/vina "$url"
+          chmod +x /tmp/vina
+          sudo mv /tmp/vina /usr/local/bin/vina
+          vina --version
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: selection
+          path: validation/enrichment-run
+
+      - name: Prepare this shard
+        working-directory: validation
+        run: |
+          python enrichment.py --outdir enrichment-run --seed 42 prep \
+            --ph 7.4 \
+            --jobs "$(nproc)" \
+            --shard ${{ matrix.shard }} \
+            --n-shards ${{ inputs.n_shards }}
+
+      - name: Dock this shard
+        working-directory: validation
+        run: |
+          python enrichment.py --outdir enrichment-run --seed 42 dock \
+            --vina-conf ../example-run/vina.conf \
+            --exhaustiveness ${{ inputs.exhaustiveness }} \
+            --workers "$(nproc)" \
+            --shard ${{ matrix.shard }} \
+            --n-shards ${{ inputs.n_shards }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shard-${{ matrix.shard }}
+          path: |
+            validation/enrichment-run/docking_results.shard*.json
+            validation/enrichment-run/prepared_*.shard*.json
+          retention-days: 7
+
+  # --------------------------------------------------------------------
+  # Merge every shard and compute the metrics. `analyse` refuses to merge
+  # shards that used different protocols, so a partially re-run matrix
+  # fails loudly rather than producing a blended ranking.
+  # --------------------------------------------------------------------
+  analyse:
+    needs: dock
+    if: always() && needs.dock.result != 'cancelled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install analysis dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "numpy>=2" "scipy>=1.14" "matplotlib>=3.9"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: selection
+          path: validation/enrichment-run
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shard-*
+          merge-multiple: true
+          path: validation/enrichment-run
+
+      - name: What came back
+        working-directory: validation/enrichment-run
+        run: |
+          echo "shard result files:"
+          ls -1 docking_results.shard*.json 2>/dev/null | wc -l
+          ls -1 prepared_*.shard*.json 2>/dev/null | wc -l
+
+      - name: Analyse
+        working-directory: validation
+        run: |
+          python enrichment.py --outdir enrichment-run analyse \
+            --n-resamples 5000
+
+      - name: Report to the run summary
+        if: always()
+        working-directory: validation
+        run: |
+          {
+            echo '## Retrospective enrichment'
+            echo
+            echo '```'
+            cat enrichment-run/enrichment_report.txt || echo "no report produced"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enrichment-report
+          path: |
+            validation/enrichment-run/enrichment_report.txt
+            validation/enrichment-run/enrichment_metrics.json
+            validation/enrichment-run/enrichment_ranking.csv
+            validation/enrichment-run/enrichment_roc.png
+          retention-days: 30

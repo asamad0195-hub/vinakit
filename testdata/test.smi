@@ -1,0 +1,7 @@
+smiles name
+CC(=O)Oc1ccccc1C(=O)O aspirin
+CN1C=NC2=C1C(=O)N(C)C(=O)N2C caffeine
+CC(C)Cc1ccc(cc1)C(C)C(=O)O ibuprofen_undefined_stereo
+OC(=O)CCCCCCCCCC(=O)O diacid_polyprotic
+c1ccccc1BrokenSMILES bad_molecule
+CC(=O)Oc1ccccc1C(=O)[O-].[Na+] aspirin_sodium_salt

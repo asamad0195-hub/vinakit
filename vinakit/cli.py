@@ -1,0 +1,684 @@
+"""
+Command-line interface.
+
+Subcommands:
+
+    doctor          report what is installed and what is missing
+    init-config     write a commented example config file
+    prep-receptor   fetch, repair, protonate and convert a receptor
+    box             find the binding site and write a Vina config
+    prep-ligands    2D SDF or SMILES to docking-ready PDBQT
+    dock            run Vina over a prepared library
+    screen          the whole pipeline end to end
+    validate        re-run cross-validation on an existing run
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any, Optional, Sequence
+
+from . import __version__, defaults, deps
+from .config import Config, ConfigError, build_config, example_config
+from .logging_setup import (
+    default_log_path,
+    get_logger,
+    log_banner,
+    setup_logging,
+)
+from .prompts import NoDefaultAvailable, set_interactive
+
+log = get_logger("cli")
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    """Options every subcommand accepts."""
+    group = parser.add_argument_group("general")
+    group.add_argument(
+        "-o", "--outdir", type=Path, help="output directory (default: vinakit-out)"
+    )
+    group.add_argument(
+        "-c", "--config", type=Path, help="YAML or JSON configuration file"
+    )
+    group.add_argument(
+        "-v", "--verbose", action="store_true", help="debug-level console output"
+    )
+    group.add_argument(
+        "-q", "--quiet", action="store_true", help="warnings and errors only"
+    )
+    group.add_argument(
+        "--non-interactive",
+        dest="interactive",
+        action="store_false",
+        default=None,
+        help="never prompt; take documented defaults and log them. Site "
+        "selection still fails rather than guessing.",
+    )
+    group.add_argument(
+        "--strict",
+        action="store_true",
+        default=None,
+        help="treat validation warnings as fatal",
+    )
+    group.add_argument(
+        "--overwrite", action="store_true", default=None,
+        help="overwrite existing output",
+    )
+
+
+def _add_receptor_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("receptor preparation")
+    group.add_argument(
+        "--ph", type=float, help=f"protonation pH (default {defaults.DEFAULT_PH})"
+    )
+    group.add_argument(
+        "--keep-het",
+        help="comma-separated heteroatom residue names to retain, "
+        "e.g. HEM,NAP. Catalytic metals near the site are kept "
+        "automatically.",
+    )
+    group.add_argument(
+        "--keep-waters", action="store_true", default=None,
+        help="retain crystallographic waters",
+    )
+    group.add_argument(
+        "--chains", help="comma-separated chains to keep, e.g. A,B"
+    )
+    group.add_argument(
+        "--altloc",
+        choices=["occupancy", "A", "B", "all"],
+        help="how to resolve alternate conformations (default: occupancy)",
+    )
+    group.add_argument(
+        "--protonation-backend",
+        choices=["auto", "pdbfixer", "reduce", "obabel"],
+        help="hydrogen-placement backend",
+    )
+    group.add_argument(
+        "--pdbqt-backend",
+        choices=["auto", "meeko", "prepare_receptor4", "obabel"],
+        help="receptor PDBQT writer",
+    )
+    group.add_argument(
+        "--model-gaps",
+        choices=["auto", "always", "never"],
+        help="whether to repair missing residues with MODELLER "
+        "(default: auto, only if gaps are found)",
+    )
+    group.add_argument(
+        "--max-loop",
+        type=int,
+        help=f"longest internal loop to rebuild "
+        f"(default {defaults.MAX_MODELLED_LOOP})",
+    )
+    group.add_argument("--model", type=int, help="which MODEL to use (default 1)")
+
+
+def _add_box_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("grid box")
+    group.add_argument(
+        "--site-residues",
+        help="pocket residues as CHAIN:RESNUM, e.g. A:45,A:78",
+    )
+    group.add_argument(
+        "--site-ligand",
+        help="use this heteroatom residue name to mark the site, e.g. STI",
+    )
+    group.add_argument(
+        "--box-center", nargs=3, type=float, metavar=("X", "Y", "Z"),
+        help="explicit box centre",
+    )
+    group.add_argument(
+        "--box-size", nargs="+", type=float, metavar="SIZE",
+        help="explicit box size: one value for a cube, or three",
+    )
+    group.add_argument("--box-padding", type=float, help="padding per side")
+    group.add_argument(
+        "--isotropic-box", action="store_true", default=None,
+        help="force a cubic box",
+    )
+    group.add_argument(
+        "--blind", action="store_true", default=None,
+        help="dock over the whole protein. Scores are NOT comparable "
+        "between ligands; treat the output as a pocket-finding hint.",
+    )
+
+
+def _add_ligand_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("ligand preparation")
+    group.add_argument(
+        "--no-protomers",
+        dest="enumerate_protomers",
+        action="store_false",
+        default=None,
+        help="do not enumerate protonation states; use the input as given",
+    )
+    group.add_argument(
+        "--max-protomers", type=int,
+        help=f"cap on protonation states per compound "
+        f"(default {defaults.MAX_PROTOMERS_PER_LIGAND})",
+    )
+    group.add_argument(
+        "--no-minimise",
+        dest="mmff_optimise",
+        action="store_false",
+        default=None,
+        help="skip MMFF94s minimisation after embedding",
+    )
+
+
+def _add_docking_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("docking")
+    group.add_argument(
+        "-e", "--exhaustiveness", type=int,
+        help="Vina exhaustiveness. Default scales with box volume.",
+    )
+    group.add_argument("--num-modes", type=int, help="binding modes to report")
+    group.add_argument("--energy-range", type=float, help="kcal/mol from best")
+    group.add_argument("--seed", type=int, help="RNG seed (0 for random)")
+    group.add_argument(
+        "--cpu", type=int,
+        help="CPUs per Vina job. Default 1: Vina's cpu setting changes the "
+        "number of Monte Carlo runs and therefore the scores, so pinning it "
+        "keeps a screen internally comparable.",
+    )
+    group.add_argument(
+        "-j", "--n-workers", type=int,
+        help="parallel ligands (default: all cores)",
+    )
+    group.add_argument(
+        "--scoring", choices=["vina", "vinardo", "ad4"], help="scoring function"
+    )
+    group.add_argument(
+        "--vina-backend", choices=["auto", "python", "binary"],
+        help="Vina interface",
+    )
+
+
+def _add_validation_options(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_argument_group("validation and reporting")
+    group.add_argument(
+        "--no-validate", dest="validate", action="store_false", default=None,
+        help="skip cross-validation checks",
+    )
+    group.add_argument(
+        "--no-redock", dest="redock_native", action="store_false", default=None,
+        help="skip redocking the co-crystal ligand",
+    )
+    group.add_argument(
+        "--seed-replicates", type=int,
+        help="dock the top hits with N seeds to test convergence (0 = off)",
+    )
+    group.add_argument(
+        "-n", "--top-n", type=int,
+        help=f"hits to analyse in detail (default {defaults.DEFAULT_TOP_N})",
+    )
+    group.add_argument(
+        "--interaction-backend",
+        choices=["auto", "prolif", "plip", "both"],
+        help="contact-analysis backend",
+    )
+    group.add_argument(
+        "--no-excel", dest="excel", action="store_false", default=None,
+        help="CSV output only",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="vinakit",
+        description=(
+            "An AutoDock Vina workflow toolkit: receptor preparation, "
+            "binding-site detection, ligand preparation, docking and "
+            "virtual-screening analysis, with cross-validation throughout."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "Start with `vinakit doctor` to see which optional backends are "
+            "available.\n"
+            "A full run: vinakit screen 1M17 --ligands library.smi -o run1"
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"vinakit {__version__}")
+
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    # doctor
+    doctor = subparsers.add_parser(
+        "doctor",
+        help="report installed and missing dependencies",
+        description="Check every optional backend and print install "
+        "instructions for what is missing.",
+    )
+    doctor.add_argument(
+        "--json", action="store_true", help="machine-readable output"
+    )
+
+    # init-config
+    init = subparsers.add_parser(
+        "init-config", help="write a commented example config file"
+    )
+    init.add_argument(
+        "path", nargs="?", type=Path, default=Path("vinakit.yaml"),
+        help="where to write it (default: vinakit.yaml)",
+    )
+
+    # prep-receptor
+    prep_receptor = subparsers.add_parser(
+        "prep-receptor",
+        help="fetch, repair, protonate and convert a receptor",
+    )
+    prep_receptor.add_argument(
+        "receptor", help="PDB file path or four-character PDB ID"
+    )
+    _add_common(prep_receptor)
+    _add_receptor_options(prep_receptor)
+
+    # box
+    box = subparsers.add_parser(
+        "box", help="find the binding site and write a Vina config"
+    )
+    box.add_argument("receptor", help="PDB file path or PDB ID")
+    _add_common(box)
+    _add_box_options(box)
+    box.add_argument("--model", type=int, help="which MODEL to use")
+
+    # prep-ligands
+    prep_ligands = subparsers.add_parser(
+        "prep-ligands", help="2D SDF or SMILES to docking-ready PDBQT"
+    )
+    prep_ligands.add_argument("ligands", type=Path, help="SDF, SMILES or MOL2")
+    _add_common(prep_ligands)
+    _add_ligand_options(prep_ligands)
+    prep_ligands.add_argument("--ph", type=float, help="protonation pH")
+
+    # dock
+    dock = subparsers.add_parser(
+        "dock", help="dock a prepared library against a prepared receptor"
+    )
+    dock.add_argument("receptor", type=Path, help="receptor PDBQT")
+    dock.add_argument(
+        "ligands", type=Path, help="ligand PDBQT file or directory of them"
+    )
+    _add_common(dock)
+    _add_box_options(dock)
+    _add_docking_options(dock)
+    _add_validation_options(dock)
+
+    # screen
+    screen = subparsers.add_parser(
+        "screen",
+        help="the whole pipeline: prep receptor, find site, prep ligands, "
+        "dock, analyse",
+    )
+    screen.add_argument("receptor", help="PDB file path or PDB ID")
+    screen.add_argument(
+        "-l", "--ligands", type=Path, required=True,
+        help="ligand library: SDF, SMILES or MOL2",
+    )
+    _add_common(screen)
+    _add_receptor_options(screen)
+    _add_box_options(screen)
+    _add_ligand_options(screen)
+    _add_docking_options(screen)
+    _add_validation_options(screen)
+
+    return parser
+
+
+# ---------------------------------------------------------------------------
+# CLI value extraction
+# ---------------------------------------------------------------------------
+
+#: argparse dest -> Config field, where the names differ.
+_RENAMES = {
+    "isotropic_box": "isotropic_box",
+    "model": "model_number",
+}
+
+
+def _cli_values(args: argparse.Namespace) -> dict[str, Any]:
+    """Collect only the options the user actually supplied.
+
+    argparse defaults must not reach the config merge, or they would
+    outrank the config file. Every option therefore declares
+    ``default=None`` and anything still None is dropped here.
+    """
+    known = set(Config.__dataclass_fields__)
+    values: dict[str, Any] = {}
+
+    for key, value in vars(args).items():
+        if value is None or key in {"command", "config", "json", "path"}:
+            continue
+        target = _RENAMES.get(key, key)
+        if target == "receptor":
+            continue
+        if target in known:
+            values[target] = value
+
+    # Positional receptor: a path or a PDB ID.
+    receptor = getattr(args, "receptor", None)
+    if receptor is not None:
+        from .pdbio import looks_like_pdb_id, normalise_pdb_id
+
+        text = str(receptor)
+        if Path(text).exists():
+            values["receptor"] = Path(text)
+        elif looks_like_pdb_id(text):
+            values["pdb_id"] = normalise_pdb_id(text)
+        else:
+            values["receptor"] = Path(text)
+
+    if getattr(args, "ligands", None) is not None:
+        values["ligands"] = Path(args.ligands)
+
+    # Three-value and one-value box size.
+    size = getattr(args, "box_size", None)
+    if size:
+        if len(size) == 1:
+            values["box_size"] = (size[0], size[0], size[0])
+        elif len(size) == 3:
+            values["box_size"] = tuple(size)
+        else:
+            raise ConfigError("--box-size takes either one or three values")
+
+    center = getattr(args, "box_center", None)
+    if center:
+        values["box_center"] = tuple(center)
+
+    return values
+
+
+# ---------------------------------------------------------------------------
+# Subcommand implementations
+# ---------------------------------------------------------------------------
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    from . import interpreters
+
+    rows = deps.report()
+
+    if args.json:
+        payload = {
+            "vinakit": __version__,
+            "python": sys.version.split()[0],
+            "executable": sys.executable,
+            "dependencies": [
+                {
+                    "key": dep.key,
+                    "name": dep.name,
+                    "available": ok,
+                    "detail": detail,
+                    "required": dep.required,
+                    "purpose": dep.purpose,
+                    "install": dep.install,
+                }
+                for dep, ok, detail in rows
+            ],
+            "interpreters": [
+                {
+                    "executable": i.executable,
+                    "version": i.version,
+                    "modeller": i.modeller,
+                }
+                for i in interpreters.discover_interpreters()
+            ],
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"vinakit {__version__}")
+    print(f"python  {sys.version.split()[0]}  ({sys.executable})")
+    print()
+
+    available = [(d, det) for d, ok, det in rows if ok]
+    missing = [(d, det) for d, ok, det in rows if not ok]
+
+    print("Available")
+    print("-" * 72)
+    for dep, detail in available:
+        print(f"  {dep.name:<32} {detail}")
+
+    if missing:
+        print()
+        print("Missing")
+        print("-" * 72)
+        for dep, detail in missing:
+            tag = "REQUIRED" if dep.required else "optional"
+            print(f"  {dep.name:<32} [{tag}] {detail}")
+            print(f"      used for: {dep.purpose}")
+            print(f"      install : {dep.install}")
+            if dep.note:
+                print(f"      note    : {dep.note}")
+
+    print()
+    print(interpreters.describe_environment())
+
+    required_missing = deps.missing_required()
+    if required_missing:
+        print()
+        print(
+            f"{len(required_missing)} required dependency/dependencies are "
+            "missing; vinakit cannot run until they are installed."
+        )
+        return 1
+
+    # Capability summary: what the user can actually do right now.
+    print()
+    print("Capabilities")
+    print("-" * 72)
+    capabilities = [
+        ("fetch and parse structures", True),
+        ("detect missing residues and atoms", deps.have("biopython")),
+        ("repair gaps with MODELLER", deps.have("modeller")),
+        (
+            "protonate at a given pH",
+            deps.have_any("pdbfixer", "reduce", "openbabel", "obabel_binary"),
+        ),
+        ("write receptor PDBQT", deps.have("meeko")),
+        ("prepare ligands", deps.have("rdkit") and deps.have("meeko")),
+        ("enumerate protonation states", deps.have("dimorphite")),
+        ("dock", deps.have_any("vina_binary", "vina_python")),
+        ("interaction fingerprints", deps.have_any("prolif", "plip")),
+        ("symmetry-corrected RMSD", deps.have("rdkit") or deps.have("obrms")),
+        ("Excel output", deps.have("openpyxl")),
+    ]
+    for label, ok in capabilities:
+        print(f"  [{'yes' if ok else ' no'}] {label}")
+
+    if not deps.have("pdbfixer"):
+        print()
+        print(
+            "Note: PDBFixer is unavailable, so hydrogens will be placed by "
+            "reduce or Open\n"
+            "Babel. Neither performs pKa prediction. Open Babel in "
+            "particular does not\n"
+            "optimise histidine tautomers, which matters because histidine "
+            "is the most\n"
+            "common hydrogen-bond partner in binding sites. vinakit reports "
+            "which path\n"
+            "it used and flags affected residues."
+        )
+
+    return 0
+
+
+def cmd_init_config(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    if path.exists():
+        print(f"{path} already exists; not overwriting.", file=sys.stderr)
+        return 1
+    path.write_text(example_config())
+    print(f"wrote {path}")
+    print("Edit it, then run:  vinakit screen --config", path)
+    return 0
+
+
+def cmd_prep_receptor(config: Config) -> int:
+    from .pipeline import prepare_receptor
+
+    result = prepare_receptor(config)
+    print()
+    for line in result.record.summary_lines():
+        print(line)
+    print()
+    print(f"receptor PDBQT : {result.pdbqt_path}")
+    print(f"protonated PDB : {result.protonated_pdb}")
+    return 0
+
+
+def cmd_box(config: Config) -> int:
+    from .pipeline import determine_site
+
+    structure, box = determine_site(config)
+    print()
+    for line in box.summary_lines():
+        print(line)
+
+    outdir = Path(config.outdir)
+    config_path = box.write_vina_config(
+        outdir / "vina.conf",
+        exhaustiveness=config.exhaustiveness,
+        num_modes=config.num_modes,
+        energy_range=config.energy_range,
+        seed=config.seed,
+    )
+    print()
+    print(f"Vina config written to {config_path}")
+    return 0
+
+
+def cmd_prep_ligands(config: Config) -> int:
+    from .ligprep import prepare_library
+
+    if config.ligands is None:
+        print("no ligand file given", file=sys.stderr)
+        return 2
+
+    batch = prepare_library(
+        config.ligands,
+        Path(config.outdir) / "ligands",
+        ph=config.ph,
+        enumerate_states=config.enumerate_protomers,
+        max_protomers=config.max_protomers,
+        minimise=config.mmff_optimise,
+        n_embed_attempts=config.n_embed_attempts,
+        seed=config.seed,
+        skip_failures=config.skip_failed_ligands,
+    )
+    print()
+    for line in batch.summary_lines():
+        print(line)
+    return 0 if batch.prepared else 1
+
+
+def cmd_screen(config: Config) -> int:
+    from .pipeline import run_screen
+
+    outcome = run_screen(config)
+    print()
+    print(outcome.summary)
+    return 0 if outcome.ok else 1
+
+
+def cmd_dock(config: Config) -> int:
+    from .pipeline import run_dock_only
+
+    outcome = run_dock_only(config)
+    print()
+    print(outcome.summary)
+    return 0 if outcome.ok else 1
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not args.command:
+        parser.print_help()
+        return 0
+
+    # Commands that need no config or logging setup.
+    if args.command == "doctor":
+        setup_logging(verbose=False, quiet=True)
+        return cmd_doctor(args)
+    if args.command == "init-config":
+        return cmd_init_config(args)
+
+    try:
+        config = build_config(_cli_values(args), getattr(args, "config", None))
+    except ConfigError as exc:
+        print(f"configuration error: {exc}", file=sys.stderr)
+        return 2
+
+    outdir = Path(config.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    logger = setup_logging(
+        default_log_path(outdir),
+        verbose=config.verbose,
+        quiet=config.quiet,
+    )
+    log_banner(logger, list(sys.argv))
+
+    set_interactive(config.interactive)
+    config.dump(outdir / "config.resolved.yaml")
+
+    required_missing = deps.missing_required()
+    if required_missing:
+        for dep in required_missing:
+            logger.error(
+                "%s is required but missing. Install: %s", dep.name, dep.install
+            )
+        return 1
+
+    handlers = {
+        "prep-receptor": cmd_prep_receptor,
+        "box": cmd_box,
+        "prep-ligands": cmd_prep_ligands,
+        "dock": cmd_dock,
+        "screen": cmd_screen,
+    }
+
+    handler = handlers.get(args.command)
+    if handler is None:
+        parser.print_help()
+        return 2
+
+    try:
+        return handler(config)
+    except NoDefaultAvailable as exc:
+        logger.error("%s", exc)
+        logger.error(
+            "This run could not continue without a decision it was not "
+            "allowed to make. Re-run interactively, or supply the value on "
+            "the command line."
+        )
+        return 3
+    except deps.MissingDependency as exc:
+        logger.error("%s", exc)
+        return 4
+    except KeyboardInterrupt:
+        logger.warning("interrupted")
+        return 130
+    except Exception as exc:
+        logger.exception("unhandled error: %s", exc)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
