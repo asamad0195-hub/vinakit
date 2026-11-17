@@ -1,0 +1,170 @@
+==============================================================================
+RETROSPECTIVE ENRICHMENT -- vinakit validation harness
+==============================================================================
+
+generated      : 2026-11-17 16:09:07
+compounds      : 1529 (30 active, 1499 decoy)
+shards         : 20, protocol verified identical across all of them
+docking CPU    : 33.61 core-hours
+duplicates     : 1 result(s) appeared in more than one shard and were counted once
+protocol       : exhaustiveness 16, num_modes 9, seed 42
+box            : centre 21.70, 0.30, 52.09  size 27.0, 27.0, 27.0
+
+ACTIVE SET
+  scaffold clusters available : 154 over 542 actives
+  largest single cluster      : 41 compounds (8% of the active set)
+  selected                    : 30 actives over 30 scaffolds
+
+DECOY SET
+  property-matched from a pool of 35050, 50.0 per active
+  rejected as too similar to an active (ECFP4 Tanimoto >= 0.25) : 3
+
+  residual property separation (KS test, actives vs decoys):
+    mw     D=0.107 p=0.858  mean   440.48 vs   440.85
+    clogp  D=0.111 p=0.827  mean     4.35 vs     4.22
+    hbd    D=0.079 p=0.987  mean     2.13 vs     1.84
+    hba    D=0.185 p=0.239  mean     6.77 vs     6.01
+    rotb   D=0.154 p=0.446  mean     6.40 vs     6.06
+    hac    D=0.071 p=0.996  mean    31.13 vs    30.82
+    tpsa   D=0.243 p=0.0525  mean    87.90 vs    92.33
+
+==============================================================================
+RESULTS
+==============================================================================
+
+Vina affinity  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.610 [0.508, 0.706]   (random 0.500)
+  BEDROC (a=20)     0.073 [0.024, 0.135]   (random 0.060 at this ratio, so 1.2x)
+  ROC-AUC scaffold-weighted   0.610
+  EF1%             0.000 [0.000, 0.000]   (0/16 actives in top slice, hit rate 0.0% vs 2.0% baseline, ceiling 51)
+  EF2%             0.000 [0.000, 0.000]   (0/31 actives in top slice, hit rate 0.0% vs 2.0% baseline, ceiling 50)
+  EF5%             1.324 [0.000, 3.310]   (2/77 actives in top slice, hit rate 2.6% vs 2.0% baseline, ceiling 20)
+  EF10%            1.332 [0.333, 2.665]   (4/153 actives in top slice, hit rate 2.6% vs 2.0% baseline, ceiling 10)
+
+Ligand efficiency (-dG/HAC)  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.539 [0.444, 0.638]   (random 0.500)
+  BEDROC (a=20)     0.080 [0.016, 0.168]   (random 0.060 at this ratio, so 1.3x)
+  EF1%             3.185 [0.000, 9.556]   (1/16 actives in top slice, hit rate 6.2% vs 2.0% baseline, ceiling 51)
+  EF2%             1.644 [0.000, 4.932]   (1/31 actives in top slice, hit rate 3.2% vs 2.0% baseline, ceiling 50)
+  EF5%             0.662 [0.000, 1.986]   (1/77 actives in top slice, hit rate 1.3% vs 2.0% baseline, ceiling 20)
+  EF10%            1.666 [0.333, 2.998]   (5/153 actives in top slice, hit rate 3.3% vs 2.0% baseline, ceiling 10)
+
+Size-independent LE (-dG/HAC^0.3)  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.614 [0.517, 0.709]   (random 0.500)
+  BEDROC (a=20)     0.072 [0.019, 0.151]   (random 0.060 at this ratio, so 1.2x)
+  EF1%             3.185 [0.000, 9.556]   (1/16 actives in top slice, hit rate 6.2% vs 2.0% baseline, ceiling 51)
+  EF2%             1.644 [0.000, 4.932]   (1/31 actives in top slice, hit rate 3.2% vs 2.0% baseline, ceiling 50)
+  EF5%             0.662 [0.000, 1.986]   (1/77 actives in top slice, hit rate 1.3% vs 2.0% baseline, ceiling 20)
+  EF10%            1.332 [0.333, 2.665]   (4/153 actives in top slice, hit rate 2.6% vs 2.0% baseline, ceiling 10)
+
+NULL: heavy-atom count alone  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.515 [0.408, 0.623]   (random 0.500)
+  BEDROC (a=20)     0.087 [0.020, 0.180]   (random 0.060 at this ratio, so 1.4x)
+  EF1%             3.359 [0.000, 9.780]   (1.05/16 actives in top slice, hit rate 6.6% vs 2.0% baseline, ceiling 51)
+  EF2%             2.182 [0.000, 5.925]   (1.33/31 actives in top slice, hit rate 4.3% vs 2.0% baseline, ceiling 50)
+  EF5%             1.432 [0.000, 3.364]   (2.16/77 actives in top slice, hit rate 2.8% vs 2.0% baseline, ceiling 20)
+  EF10%            1.389 [0.389, 2.607]   (4.17/153 actives in top slice, hit rate 2.7% vs 2.0% baseline, ceiling 10)
+  WARNING  EF1% cutoff fell inside a group of tied scores; the active count is the expectation under random tie-breaking.
+  WARNING  EF2% cutoff fell inside a group of tied scores; the active count is the expectation under random tie-breaking.
+  WARNING  EF5% cutoff fell inside a group of tied scores; the active count is the expectation under random tie-breaking.
+  WARNING  EF10% cutoff fell inside a group of tied scores; the active count is the expectation under random tie-breaking.
+
+NULL: molecular weight alone  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.496 [0.391, 0.608]   (random 0.500)
+  BEDROC (a=20)     0.097 [0.022, 0.191]   (random 0.060 at this ratio, so 1.6x)
+  EF1%             0.000 [0.000, 6.371]   (0/16 actives in top slice, hit rate 0.0% vs 2.0% baseline, ceiling 51)
+  EF2%             3.288 [0.000, 6.576]   (2/31 actives in top slice, hit rate 6.5% vs 2.0% baseline, ceiling 50)
+  EF5%             1.986 [0.000, 3.971]   (3/77 actives in top slice, hit rate 3.9% vs 2.0% baseline, ceiling 20)
+  EF10%            1.666 [0.333, 2.998]   (5/153 actives in top slice, hit rate 3.3% vs 2.0% baseline, ceiling 10)
+  WARNING  ROC-AUC is 0.496, below random. If the scores passed in were Vina affinities, they need negating: every function in this module expects higher = better.
+  WARNING  EF2% cutoff fell inside a group of tied scores; the active count is the expectation under random tie-breaking.
+
+NULL: cLogP alone  (N=1529, actives=30, 2.0%)
+  ROC-AUC            0.523 [0.415, 0.627]   (random 0.500)
+  BEDROC (a=20)     0.081 [0.019, 0.170]   (random 0.060 at this ratio, so 1.3x)
+  EF1%             3.185 [0.000, 9.556]   (1/16 actives in top slice, hit rate 6.2% vs 2.0% baseline, ceiling 51)
+  EF2%             1.644 [0.000, 4.932]   (1/31 actives in top slice, hit rate 3.2% vs 2.0% baseline, ceiling 50)
+  EF5%             0.662 [0.000, 3.310]   (1/77 actives in top slice, hit rate 1.3% vs 2.0% baseline, ceiling 20)
+  EF10%            0.999 [0.000, 2.332]   (3/153 actives in top slice, hit rate 2.0% vs 2.0% baseline, ceiling 10)
+
+==============================================================================
+IS THE RANKING A SIZE RANKING?
+==============================================================================
+
+affinity vs heavy-atom count : Pearson r = -0.421 (p = 1.28e-66), Spearman -0.397
+  a negative r means more atoms gives a more favourable score
+
+       slice      n   mean HAC   vs set   mean affinity
+  top     1%     16       36.2     +5.4         -10.147
+  top     2%     31       36.0     +5.2          -9.989
+  top     5%     77       35.4     +4.6          -9.743
+  top    10%    153       34.8     +4.0          -9.506
+  top    25%    383       33.5     +2.6          -9.101
+   whole set   1529       30.8     +0.0
+
+of the largest quartile (400 compounds, HAC >= 35), 2.2% are active, against a base rate of 2.0%
+
+READ THIS BEFORE THE VERDICT. The score is substantially
+driven by molecular size, and the top of the ranking is
+systematically larger than the library. The size-only NULL
+ranking cannot detect this and will sit at chance, because
+the decoys were size-matched to the actives on purpose: size
+genuinely does not separate the two classes here.
+
+The consequence is still severe. If the top slice is reserved
+for the biggest molecules, and size-matching means the library
+holds ~50x more big decoys than big actives, then the top
+slice sits near the base rate however well the function
+scores binding. That produces a respectable global AUC with
+no early enrichment -- not because the function is blind, but
+because a size term is spending the top of the list.
+
+==============================================================================
+VERDICT
+==============================================================================
+
+Vina ranking      BEDROC 0.073 [0.024, 0.135]  against a random baseline of 0.060
+Best null ranking BEDROC 0.097 [0.022, 0.191]  (NULL: molecular weight alone)
+Vina EF1%         0.0   (ceiling 51)
+Best null EF1%    0.0
+
+  EF1% context: the top 16 compounds would hold 0.31 actives on average under a random
+  ranking, and would hold NONE at all 73% of the time. An EF1% of 0 is therefore
+  close to information-free at this sample size; BEDROC uses every active's
+  position and is the measure to read instead.
+
+global discrimination (AUC > 0.5)        : YES  (AUC 0.610, interval lower bound 0.508)
+early recognition (BEDROC > baseline)    : no  (lower bound 0.024 vs baseline 0.060)
+
+The ranking contains REAL BUT UNUSABLE signal.
+
+Actives do sit above decoys more often than chance: the ROC-AUC
+interval clears 0.5, so the scoring function is not blind to
+binding. But the enrichment at the top of the list does not clear
+its random baseline, and the top slice contains
+0.0-fold the background hit rate.
+
+For a virtual screen that distinction is the whole question. The
+compounds that get bought are the top few hundred of a library;
+signal spread thinly across the whole ranking never reaches them.
+A modest AUC with no early enrichment is the single most common
+way a docking benchmark looks acceptable in a paper and fails in
+practice, because AUC is the number usually quoted.
+
+Do not use this protocol's affinity ordering to prioritise
+compounds on this target. The poses may still be worth looking
+at: redocking recovered the native pose within 1.44 A, it simply
+did not rank it first.
+
+WHAT THIS DOES NOT ESTABLISH
+
+  - A result for one target. 30 actives on one
+    structure says nothing about other targets or other pockets.
+  - A prospective result. Every active here was known in advance and
+    is in the training provenance of the scoring function's era.
+  - Anything about absolute affinity. Enrichment measures ORDER. The
+    kcal/mol values remain uncalibrated.
+  - Independence from the decoy set. Presumed-inactive is not
+    confirmed-inactive; some decoys may bind.
+  - A tight estimate. With 30 actives the intervals above are
+    wide enough that EF1% should be read as an order of magnitude.

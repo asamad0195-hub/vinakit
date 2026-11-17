@@ -222,22 +222,69 @@ Vina exploited.
 | "The BEDROC closed form is a large-N approximation" | Also false, and it was in my own docstring. The geometric sums cancel; the published closed form is algebraically identical to the exact discrete bounds and agrees to machine precision even at N=20. The test now asserts exact agreement, which is the stronger check. |
 | `example-run/vina.conf` pointed at `receptor = run-final/receptor/receptor.pdbqt` | Stale from a directory rename. The shipped example config could not be run by anyone, including this harness. Fixed. |
 | A receptor path in a `vina.conf` was being resolved against the current working directory | It is written relative to wherever the production run was launched. Running the harness from `validation/`, or on a CI runner, silently looked for the receptor in the wrong place. Now resolved against the config file's own directory, with the project root as a fallback. |
+| **The size-only null model cannot detect the scoring function's size bias on a size-matched set.** It asks "does heavy-atom count separate actives from decoys?" — no, by construction, since DUD-E matched them. It returned AUC 0.515 and I read that as "no size artefact" | The question that mattered was whether Vina's *ranking* behaves like a size ranking. It does, at r = −0.42, which is what killed early enrichment. The harness now measures the bias directly (`size_diagnostic`) instead of inferring its absence from a null that cannot see it. |
+| **DUD-E's EGFR decoy file reuses 28 identifiers for different structures** (35,050 lines, 35,021 unique ids, zero repeated SMILES) | Every stage downstream is keyed by compound name, so a repeated id silently replaced one molecule with another; which survived depended on dict ordering. Cost one compound in the first full run (N=1529, not 1530). `read_ism` now deduplicates on identifier and reports what it dropped. |
 | **Meeko 0.8.0 does not declare its own import dependencies.** `import meeko` pulls in `gemmi`, `pandas` and `scipy` at module load, but pip reports only `Pillow`, `numpy` and `rdkit` as its requirements | A clean `pip install meeko` installs a package that raises `ModuleNotFoundError` on first use. Invisible locally, where ProLIF had already pulled all three in; it surfaced on the first CI run. The workflow now installs them explicitly and asserts `import meeko` before docking anything. |
 | `vinakit.deps` reported "meeko is not importable (ModuleNotFoundError)" when the missing module was a *dependency* of meeko | The message sent you to reinstall the one package that was installed correctly. It now names the module that was actually missing and says plainly that it is a dependency rather than the probed package. |
 | `vinakit.ligprep.prepare_library` is single-threaded | Fine in production, where preparation is dwarfed by docking. Not fine here: the rigid EGFR actives prepared at ~1 s each but the flexible ZINC decoys took ~7 s, so 1,500 decoys serially is ~3 hours. The harness chunks across processes **outside** vinakit, so the code path being benchmarked is still exactly what ships. |
 
-## What a good result here would and would not establish
+## The result
 
-It would establish that on **this** target, with **this** box and **this**
-protocol, the ranking beats random and beats every structure-free null. That
-is the claim the project README is entitled to make.
+Run 2026-11-16: 30 actives across 30 analogue series, 1,499 property-matched
+decoys, exhaustiveness 16, the 1M17 receptor and 27 Å box taken verbatim from
+`example-run/`. 1530/1530 ligands docked, 33.6 core-hours across 20 CI shards.
 
-It would not establish: a result for any other target or pocket; a
-prospective result, since every active here was known in advance and sits in
-the provenance of the scoring function's era; anything about absolute affinity,
+```
+ROC-AUC  0.610 [0.508, 0.706]   clears random
+BEDROC   0.073 [0.024, 0.135]   does NOT clear its 0.060 baseline
+EF1%     0.0   EF2%  0.0        EF5%  1.3
+```
+
+**Real signal, spread uselessly.** The AUC interval clears 0.5, so the scoring
+function is not blind to binding — the median active sits at rank 418 of 1529
+against a random expectation of 764. But early enrichment does not clear its
+baseline, and a screen only ever buys from the top of the list. A modest AUC
+with no early enrichment is the usual way a docking benchmark looks acceptable
+in print and fails in use, because AUC is the number normally quoted.
+
+**The mechanism.** Vina's score tracks molecular size: affinity against
+heavy-atom count gives Pearson r = −0.42 (p = 1.3e-66) over 1,529 compounds,
+and the top 1% of the ranking averages 36.2 heavy atoms against 30.8 for the
+library. Since the decoys are size-matched, the library holds ~50× more large
+decoys than large actives, so the size-dominated top slice sits near the base
+rate — 2.2% of the largest quartile is active against a 2.0% base rate — no
+matter how well the function scores binding.
+
+**What it is not.** Not an artefact of the receptor repair: the six truncated
+side chains (A:730, 961–963, 978, 994) are none of them pocket-lining, and
+site residues 694–773, 820, 830–831 are intact. Not a decoy-matching failure:
+all three structure-free nulls sit at chance (AUC 0.496–0.523). Not a harness
+bug: labels verified 30/1499, score direction verified (actives mean −8.377 vs
+decoys −8.091), rank distribution verified shifted.
+
+**Untested.** The 27 Å box was grown to fit the library, and a large search
+volume gives large molecules more room to accumulate the contacts that drive
+r = −0.42. Whether a tight ligand-derived box restores early enrichment is the
+obvious next experiment and has not been run. Until it is, this result
+constrains *this protocol on this target*, not Vina in general.
+
+## What this does and does not establish
+
+It establishes that this protocol's affinity ordering should not be used to
+prioritise compounds on this target. The poses may still be worth inspecting:
+redocking recovered the native pose to 1.44 Å, it simply did not rank it
+first.
+
+It does not establish: a result for any other target or pocket; a prospective
+result, since every active here was known in advance and sits in the
+provenance of the scoring function's era; anything about absolute affinity,
 since enrichment measures order and the kcal/mol values remain uncalibrated;
 or independence from the decoy set, since presumed-inactive is not
 confirmed-inactive and some decoys may bind.
 
-With 30 actives the intervals are wide enough that EF1% should be read as an
-order of magnitude, not a figure.
+**On reading EF at this scale:** with 30 actives in 1,529 compounds a random
+ranking leaves the top 1% empty of actives 73% of the time. An EF1% of 0 is
+the *modal* random outcome, not evidence of failure. BEDROC uses every
+active's position and is the measure to read. The report prints this null
+distribution beside the EF values for exactly this reason — an earlier draft
+of this file quoted EF1% = 0 as the headline, which over-read it.

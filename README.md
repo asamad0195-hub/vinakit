@@ -328,6 +328,17 @@ a rigid receptor from one structure, and waters stripped unless kept.
 
 ## Known limitations
 
+- **The ranking does not survive its own enrichment benchmark.** On DUD-E EGFR
+  against the `example-run` receptor and box (30 actives across 30 analogue
+  series, 1,499 property-matched decoys, exhaustiveness 16), Vina gives
+  **ROC-AUC 0.610 [0.508, 0.706]** — real signal — but **BEDROC 0.073
+  [0.024, 0.135] against a 0.060 random baseline**, i.e. no early enrichment.
+  The cause is measurable: affinity tracks heavy-atom count at **r = −0.42**,
+  so the top 1% of the ranking averages 36.2 heavy atoms against 30.8 for the
+  library, and a size-matched library holds ~50× more large decoys than large
+  actives. **Do not use `results.csv` ordering to prioritise compounds on this
+  target.** Whether a tighter box fixes it is untested. Full numbers, controls
+  and caveats in [`validation/README.md`](validation/README.md).
 - **Retrospective enrichment is measured, but outside the package.** Whether
   the scoring function separates actives from inactives is tested by the
   harness in [`validation/`](validation/README.md), not by `vinakit` itself —
