@@ -1252,6 +1252,83 @@ def _write_csv(path: Path, rows: Sequence[Ranked]) -> None:
             ])
 
 
+def size_diagnostic(rows: Sequence[Ranked]) -> dict:
+    """Is the ranking a size ranking wearing a scoring function's clothes?
+
+    THE NULL MODELS ALONE DO NOT ANSWER THIS, and discovering that was the
+    most useful thing the first full benchmark produced.
+
+    The null rankings ask: "does heavy-atom count separate actives from
+    decoys?" On a properly property-matched set the answer is no, by
+    construction -- DUD-E matches decoys to actives on size, so the two
+    classes have the same size distribution and a size-only ranking scores
+    at chance. The HAC null duly came back at AUC 0.515.
+
+    That is the wrong question. The right one is: "does Vina's ranking BEHAVE
+    like a size ranking?" On the first full run it emphatically did --
+    affinity against heavy-atom count gave Pearson r = -0.42 over 1,529
+    compounds (p = 1e-66), and the top 1% of the ranking averaged 36.2 heavy
+    atoms against 30.8 for the set.
+
+    Those two facts together explain a result that otherwise looks
+    mysterious. If the top of the ranking is reserved for the largest
+    molecules, and the library holds roughly fifty times more large decoys
+    than large actives (because the sets are size-matched), then the top
+    slice is necessarily almost all decoys -- at close to the base rate --
+    no matter how well the function scores binding. Global AUC can stay
+    respectable while early enrichment collapses, which is precisely the
+    pattern observed.
+
+    So a size-matched decoy set defeats the size-only null while leaving the
+    scoring function's size bias completely intact. This diagnostic reports
+    the bias directly instead of inferring it.
+    """
+    try:
+        from scipy.stats import pearsonr, spearmanr
+    except ImportError:
+        return {"error": "scipy unavailable; size diagnostic skipped"}
+
+    ordered = sorted(rows, key=lambda r: r.affinity)
+    aff = [r.affinity for r in ordered]
+    hac = [float(r.hac) for r in ordered]
+    if len({*hac}) < 2:
+        return {"error": "every compound has the same heavy-atom count"}
+
+    pr = pearsonr(hac, aff)
+    sr = spearmanr(hac, aff)
+    n = len(ordered)
+    overall_hac = sum(hac) / n
+
+    slices: dict[str, dict] = {}
+    for frac in (0.01, 0.02, 0.05, 0.10, 0.25):
+        k = max(1, math.ceil(frac * n))
+        sl = ordered[:k]
+        slices[f"{100 * frac:g}%"] = {
+            "n": k,
+            "mean_hac": sum(r.hac for r in sl) / k,
+            "mean_affinity": sum(r.affinity for r in sl) / k,
+            "hac_excess": sum(r.hac for r in sl) / k - overall_hac,
+        }
+
+    # How many of the biggest compounds are active, against the base rate?
+    big_cut = sorted((r.hac for r in rows), reverse=True)[max(0, n // 4 - 1)]
+    big = [r for r in rows if r.hac >= big_cut]
+    big_active = sum(1 for r in big if r.label)
+    base_rate = sum(1 for r in rows if r.label) / n
+
+    return {
+        "pearson_r_hac_vs_affinity": float(pr.statistic),
+        "pearson_p": float(pr.pvalue),
+        "spearman_r_hac_vs_affinity": float(sr.statistic),
+        "overall_mean_hac": overall_hac,
+        "slices": slices,
+        "largest_quartile_hac_cutoff": big_cut,
+        "largest_quartile_n": len(big),
+        "largest_quartile_active_fraction": big_active / max(1, len(big)),
+        "base_rate": base_rate,
+    }
+
+
 def _format_report(
     panels: Sequence[em.MetricSet], rows: Sequence[Ranked], info: dict, args
 ) -> str:
@@ -1323,6 +1400,50 @@ def _format_report(
         for line in panel.lines():
             A(line)
 
+    # Is the ranking a size ranking? The null models cannot answer this on a
+    # size-matched set; see `size_diagnostic`.
+    sd = size_diagnostic(rows)
+    if "error" not in sd:
+        A("")
+        A("=" * 78)
+        A("IS THE RANKING A SIZE RANKING?")
+        A("=" * 78)
+        A("")
+        A(f"affinity vs heavy-atom count : Pearson r = "
+          f"{sd['pearson_r_hac_vs_affinity']:+.3f} "
+          f"(p = {sd['pearson_p']:.2e}), Spearman "
+          f"{sd['spearman_r_hac_vs_affinity']:+.3f}")
+        A("  a negative r means more atoms gives a more favourable score")
+        A("")
+        A(f"  {'slice':>10}  {'n':>5}  {'mean HAC':>9}  {'vs set':>7}  "
+          f"{'mean affinity':>14}")
+        for key, s in sd["slices"].items():
+            A(f"  top {key:>6}  {s['n']:5d}  {s['mean_hac']:9.1f}  "
+              f"{s['hac_excess']:+7.1f}  {s['mean_affinity']:14.3f}")
+        A(f"  {'whole set':>10}  {len(rows):5d}  "
+          f"{sd['overall_mean_hac']:9.1f}  {0.0:+7.1f}")
+        A("")
+        A(f"of the largest quartile ({sd['largest_quartile_n']} compounds, "
+          f"HAC >= {sd['largest_quartile_hac_cutoff']:.0f}), "
+          f"{100 * sd['largest_quartile_active_fraction']:.1f}% are active, "
+          f"against a base rate of {100 * sd['base_rate']:.1f}%")
+        A("")
+        if abs(sd["pearson_r_hac_vs_affinity"]) > 0.3:
+            A("READ THIS BEFORE THE VERDICT. The score is substantially")
+            A("driven by molecular size, and the top of the ranking is")
+            A("systematically larger than the library. The size-only NULL")
+            A("ranking cannot detect this and will sit at chance, because")
+            A("the decoys were size-matched to the actives on purpose: size")
+            A("genuinely does not separate the two classes here.")
+            A("")
+            A("The consequence is still severe. If the top slice is reserved")
+            A("for the biggest molecules, and size-matching means the library")
+            A("holds ~50x more big decoys than big actives, then the top")
+            A("slice sits near the base rate however well the function")
+            A("scores binding. That produces a respectable global AUC with")
+            A("no early enrichment -- not because the function is blind, but")
+            A("because a size term is spending the top of the list.")
+
     # The verdict, which is the only part most readers need.
     vina = panels[0]
     nulls = [p for p in panels if p.label.startswith("NULL")]
@@ -1345,6 +1466,27 @@ def _format_report(
     if ef1 and null_ef1:
         A(f"Vina EF1%         {ef1.ef:.1f}   (ceiling {ef1.ef_max:.0f})")
         A(f"Best null EF1%    {null_ef1.ef:.1f}")
+        # EF at a small top slice is close to information-free, and a reader
+        # who takes EF1% = 0 as damning is over-reading it. With 30 actives
+        # in 1,529 compounds a random ranking leaves the top 1% empty of
+        # actives about 73% of the time: zero is the MODAL random outcome,
+        # not evidence of failure. State the null distribution next to it.
+        n_tot, n_act = vina.n, vina.n_active
+        k = ef1.n_top
+        p_zero = 1.0
+        for i in range(k):
+            denom = n_tot - i
+            if denom <= 0:
+                break
+            p_zero *= (n_tot - n_act - i) / denom
+        A("")
+        A(f"  EF1% context: the top {k} compounds would hold "
+          f"{k * n_act / n_tot:.2f} actives on average under a random")
+        A(f"  ranking, and would hold NONE at all {100 * p_zero:.0f}% of the "
+          "time. An EF1% of 0 is therefore")
+        A("  close to information-free at this sample size; BEDROC uses "
+          "every active's")
+        A("  position and is the measure to read instead.")
     A("")
 
     # Global discrimination and early recognition are SEPARATE claims, and
