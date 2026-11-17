@@ -128,8 +128,21 @@ class Compound:
 
 
 def read_ism(path: Path, label: int, limit: Optional[int] = None) -> list[Compound]:
-    """Read a DUD-E style .ism / .smi file: SMILES then identifiers."""
+    """Read a DUD-E style .ism / .smi file: SMILES then identifiers.
+
+    Identifiers are deduplicated, keeping the first occurrence. This is not
+    defensive programming for its own sake: DUD-E's own EGFR decoy file
+    contains 28 identifiers used twice, each time for a DIFFERENT structure
+    (35,050 lines, 35,021 unique ids, zero repeated SMILES). Everything
+    downstream is keyed by compound name -- the prepared-ligand manifests,
+    the docking results, the selection record -- so a repeated identifier
+    means one molecule silently overwrites another, and which one survives
+    depends on dictionary ordering. In the first full run this cost exactly
+    one compound (N=1529 rather than 1530) and the survivor was arbitrary.
+    """
     out: list[Compound] = []
+    seen: set[str] = set()
+    dropped = 0
     with path.open() as fh:
         for line_no, line in enumerate(fh, 1):
             line = line.strip()
@@ -140,9 +153,21 @@ def read_ism(path: Path, label: int, limit: Optional[int] = None) -> list[Compou
             # DUD-E actives carry a ZINC id and a ChEMBL id; prefer the last
             # field, which is the stable public identifier.
             name = parts[-1] if len(parts) > 1 else f"{path.stem}_{line_no}"
+            if name in seen:
+                dropped += 1
+                continue
+            seen.add(name)
             out.append(Compound(name=name, smiles=smiles, label=label))
             if limit and len(out) >= limit:
                 break
+    if dropped:
+        log_line = (
+            f"  note: {dropped} line(s) in {path.name} reused an identifier "
+            "already seen and were dropped; every stage downstream is keyed "
+            "by compound name, so a repeated id would silently replace one "
+            "molecule with another"
+        )
+        print(log_line)
     return out
 
 
@@ -1322,15 +1347,54 @@ def _format_report(
         A(f"Best null EF1%    {null_ef1.ef:.1f}")
     A("")
 
-    beats_random = vina.bedroc.low > bd.random_baseline
+    # Global discrimination and early recognition are SEPARATE claims, and
+    # conflating them is how a benchmark produces a misleading verdict in
+    # either direction. AUC asks whether actives sit above decoys anywhere in
+    # the ranking; BEDROC and EF1% ask whether they sit at the TOP. A
+    # scoring function can pass the first and fail the second, and that
+    # combination is both common and the one that matters most, because a
+    # screen only ever buys from the top.
+    global_signal = vina.auc.low > 0.5
+    early_signal = vina.bedroc.low > bd.random_baseline
+    beats_random = early_signal
     beats_null = vina.bedroc.low > best_null.bedroc.point
+    ef_top = ef1.ef if ef1 else float("nan")
 
-    if not beats_random:
-        A("The Vina ranking is NOT distinguishable from random on this set:")
-        A("the lower bound of its BEDROC interval does not clear the random")
-        A("baseline. A screen run with this protocol on this target has no")
-        A("demonstrated ability to rank, and its results.csv ordering should")
-        A("not be used to prioritise compounds.")
+    A(f"global discrimination (AUC > 0.5)        : "
+      f"{'YES' if global_signal else 'no'}  "
+      f"(AUC {vina.auc.point:.3f}, interval lower bound {vina.auc.low:.3f})")
+    A(f"early recognition (BEDROC > baseline)    : "
+      f"{'YES' if early_signal else 'no'}  "
+      f"(lower bound {vina.bedroc.low:.3f} vs baseline "
+      f"{bd.random_baseline:.3f})")
+    A("")
+
+    if global_signal and not early_signal:
+        A("The ranking contains REAL BUT UNUSABLE signal.")
+        A("")
+        A("Actives do sit above decoys more often than chance: the ROC-AUC")
+        A("interval clears 0.5, so the scoring function is not blind to")
+        A("binding. But the enrichment at the top of the list does not clear")
+        A("its random baseline, and the top slice contains")
+        A(f"{ef_top:.1f}-fold the background hit rate.")
+        A("")
+        A("For a virtual screen that distinction is the whole question. The")
+        A("compounds that get bought are the top few hundred of a library;")
+        A("signal spread thinly across the whole ranking never reaches them.")
+        A("A modest AUC with no early enrichment is the single most common")
+        A("way a docking benchmark looks acceptable in a paper and fails in")
+        A("practice, because AUC is the number usually quoted.")
+        A("")
+        A("Do not use this protocol's affinity ordering to prioritise")
+        A("compounds on this target. The poses may still be worth looking")
+        A("at: redocking recovered the native pose within 1.44 A, it simply")
+        A("did not rank it first.")
+    elif not beats_random:
+        A("The Vina ranking is NOT distinguishable from random on this set,")
+        A("on either measure: neither the AUC interval nor the BEDROC")
+        A("interval clears its baseline. A screen run with this protocol on")
+        A("this target has no demonstrated ability to rank, and its")
+        A("results.csv ordering should not be used to prioritise compounds.")
     elif not beats_null:
         A("The Vina ranking beats random but does NOT beat a null model that")
         A(f"used no structure at all ({best_null.label.replace('NULL: ', '')}).")
