@@ -9,11 +9,13 @@ import PosePanel from './components/PosePanel.jsx'
 import Diagram2D from './components/Diagram2D.jsx'
 import AdmetPanel from './components/AdmetPanel.jsx'
 import DoctorPanel from './components/DoctorPanel.jsx'
+import VariantPanel from './components/VariantPanel.jsx'
 
 const WORKSPACE_TABS = [
   ['setup', 'Set up'],
   ['run', 'Run'],
   ['results', 'Results'],
+  ['receptor', 'Receptor'],
   ['environment', 'Environment'],
 ]
 
@@ -33,6 +35,8 @@ export default function App() {
   const [poses, setPoses] = useState(null)
   const [structures, setStructures] = useState(null)
   const [admet, setAdmet] = useState(null)
+  const [variants, setVariants] = useState(null)
+  const [variantsError, setVariantsError] = useState('')
   const [selected, setSelected] = useState(null)
   const [shownModes, setShownModes] = useState([1])
   const [loading, setLoading] = useState(false)
@@ -53,6 +57,8 @@ export default function App() {
     setRunId(id)
     setSelected(null)
     setShownModes([1])
+    setVariants(null)
+    setVariantsError('')
     try {
       const [res, pos, str] = await Promise.all([
         api.results(id).catch(() => null),
@@ -65,6 +71,10 @@ export default function App() {
       // Profiling is slower and not needed to show the table, so it is
       // fetched after rather than blocking the first paint.
       api.admet(id).then(setAdmet).catch(() => setAdmet(null))
+      api
+        .variants(id)
+        .then(setVariants)
+        .catch((exc) => setVariantsError(exc.message))
       if (res?.rows?.length) setSelected(res.rows[0].ligand)
       setTab('results')
     } catch (exc) {
@@ -194,6 +204,13 @@ export default function App() {
                 runId={runId}
                 loading={loading}
                 error={error}
+              />
+            )}
+            {tab === 'receptor' && (
+              <VariantPanel
+                data={variants}
+                loading={loading}
+                error={variantsError}
               />
             )}
             {tab === 'environment' && <DoctorPanel />}

@@ -77,6 +77,7 @@ hiddenimports += [
     "vinakit.report",
     "vinakit.admet",
     "vinakit.poses",
+    "vinakit.variants",
     "vinakit.depict",
 ]
 

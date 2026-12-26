@@ -468,6 +468,7 @@ def write_summary(
     ligand_batch=None,
     validation=None,
     interactions: Optional[dict[str, dict[str, set[str]]]] = None,
+    variant_results=None,
     top_n: int = defaults.DEFAULT_TOP_N,
     stem: str = "summary",
 ) -> Path:
@@ -490,6 +491,16 @@ def write_summary(
     if receptor_record is not None:
         section("RECEPTOR PREPARATION")
         lines.extend(receptor_record.summary_lines())
+
+    # Before the box and the ligands, because it answers a prior question:
+    # whether the thing being docked into is the protein the reader thinks
+    # it is. A mutant receptor reported as a wild type invalidates
+    # everything below it, so it is not a footnote.
+    if variant_results:
+        from . import variants as _variants  # noqa: PLC0415
+
+        section("SEQUENCE VS REFERENCE")
+        lines.extend(_variants.summarise(variant_results).splitlines())
 
     if box is not None:
         section("GRID BOX")

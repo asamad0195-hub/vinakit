@@ -39,6 +39,12 @@ export const api = {
   interactions: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/interactions`),
   structures: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/structures`),
   admet: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/admet`),
+  variants: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/variants`),
+  checkVariants: (receptor, siteResidues) =>
+    request('/api/variants', {
+      method: 'POST',
+      body: JSON.stringify({ receptor, site_residues: siteResidues || [] }),
+    }),
   admetFor: (smiles) =>
     request('/api/admet', { method: 'POST', body: JSON.stringify({ smiles }) }),
   diagram: (runId, ligand, pose, includeVdw) =>

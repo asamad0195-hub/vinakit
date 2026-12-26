@@ -100,6 +100,12 @@ class Config:
     redock_native: bool = True
     seed_replicates: int = 0  # 0 = off; else N seeds
     strict: bool = False  # treat validation warnings as errors
+    #: Compare each chain against the UniProt entry its DBREF names, to
+    #: catch engineered mutations and fusion partners. Needs the network;
+    #: when it cannot reach UniProt the run continues and says the check
+    #: was skipped, because a missing check is not a reason to refuse to
+    #: dock -- but it is never silently passed.
+    check_mutations: bool = True
 
     # -- reporting ----------------------------------------------------------
     top_n: int = defaults.DEFAULT_TOP_N

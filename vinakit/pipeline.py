@@ -12,11 +12,22 @@ the deposited structure.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from . import defaults, deps, gridbox, interactions, ligprep, receptor, report, validate
+from . import (
+    defaults,
+    deps,
+    gridbox,
+    interactions,
+    ligprep,
+    receptor,
+    report,
+    validate,
+    variants,
+)
 from .config import Config
 from .docking import DockingResult, dock_many, dock_one, split_poses
 from .gridbox import GridBox
@@ -464,6 +475,51 @@ def _repair_gaps(
 # ---------------------------------------------------------------------------
 
 
+def _check_variants(
+    config: Config,
+    structure: Structure,
+    box: GridBox,
+    outdir: Path,
+    validation: validate.ValidationReport,
+) -> list:
+    """Compare the receptor's chains against their reference sequences.
+
+    Network failures are reported, not raised. Being unable to reach UniProt
+    is a reason to say the check did not run; it is not a reason to abandon
+    a docking run that is otherwise ready to go. The distinction that
+    matters is between "checked, and it matches" and "not checked", and both
+    reach the summary with those words.
+    """
+    if not config.check_mutations:
+        log.info("mutation check disabled")
+        return []
+
+    try:
+        results = variants.check_structure(
+            structure,
+            chains=config.chains or None,
+            cache_dir=outdir / ".cache",
+            site_residues=set(box.site_residues) if box.site_residues else None,
+        )
+    except Exception as exc:  # the run is not worth abandoning over this
+        log.warning("mutation check could not run: %s: %s", type(exc).__name__, exc)
+        return []
+
+    validate.check_variants(validation, results)
+    log.info("sequence comparison:")
+    for line in variants.summarise(results).splitlines():
+        log.info("  %s", line)
+
+    try:
+        (outdir / "variants.json").write_text(
+            json.dumps([r.to_dict() for r in results], indent=2)
+        )
+    except OSError as exc:
+        log.debug("could not write variants.json: %s", exc)
+
+    return results
+
+
 def run_screen(config: Config) -> Outcome:
     """Receptor prep, site detection, ligand prep, docking, analysis."""
     outdir = Path(config.outdir)
@@ -472,6 +528,12 @@ def run_screen(config: Config) -> Outcome:
     # -- site and receptor ---------------------------------------------------
     structure, box = determine_site(config)
     validate.check_structure(validation, structure, reconcile(structure, 1))
+
+    # Mutation detection runs here, after the site is known and before
+    # anything is prepared: the binding-site residues are what decide
+    # whether a mutation matters, and a mutation in the pocket is something
+    # the user should see before spending an hour of CPU on the run.
+    variant_results = _check_variants(config, structure, box, outdir, validation)
 
     receptor_result = prepare_receptor(config, structure=structure, box=box)
     validate.check_pdbqt(
@@ -613,6 +675,7 @@ def run_screen(config: Config) -> Outcome:
         ligand_batch=batch,
         validation=validation,
         interactions=matrix,
+        variant_results=variant_results,
         top_n=config.top_n,
     )
 

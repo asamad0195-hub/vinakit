@@ -992,3 +992,96 @@ def check_ranking(
         "a generous cutoff, and do not interpret small score differences.",
         value=float(within),
     )
+
+
+def check_variants(report: ValidationReport, results) -> None:
+    """Checks on how the construct differs from its reference sequence.
+
+    Severity is set by where a mutation falls, not by how many there are. A
+    surface mutation changes nothing a docking run measures; one in the
+    binding site changes what the run is about. A receptor carrying an
+    active-site mutation is not a wrong receptor -- mutant structures are
+    often exactly what someone means to dock into -- so this warns rather
+    than fails. What it refuses to do is stay silent, which is the only
+    outcome that lets a mutant be reported as a wild type.
+    """
+    if not results:
+        report.add(
+            "mutation-check",
+            SKIP,
+            "no chains were checked against a reference sequence",
+        )
+        return
+
+    unchecked = [r for r in results if not r.ok]
+    checked = [r for r in results if r.ok]
+
+    for result in unchecked:
+        report.add(
+            f"mutation-check-{result.chain}",
+            SKIP,
+            f"chain {result.chain} was not checked: {result.error}",
+            remedy="Mutations in this chain will not be reported. If the "
+            "receptor came from the PDB, check that its DBREF records "
+            "survived whatever produced the file you passed in.",
+        )
+
+    if not checked:
+        return
+
+    site_mutations = [m for r in checked for m in r.site_mutations]
+    all_mutations = [m for r in checked for m in r.mutations]
+
+    if site_mutations:
+        labels = ", ".join(
+            f"{m.chain}:{m.label}" for m in site_mutations
+        )
+        report.add(
+            "mutation-binding-site",
+            WARN,
+            f"the binding site carries {len(site_mutations)} mutation(s) "
+            f"relative to the reference sequence: {labels}",
+            remedy="This receptor is a mutant at positions that line the "
+            "pocket, so affinities and poses from it describe the mutant, "
+            "not the wild type. If that is what you meant to dock into, "
+            "say so when reporting the results. If it is not, pick a "
+            "different structure.",
+            value=float(len(site_mutations)),
+        )
+    elif all_mutations:
+        labels = ", ".join(f"{m.chain}:{m.label}" for m in all_mutations[:10])
+        report.add(
+            "mutation-elsewhere",
+            PASS,
+            f"{len(all_mutations)} mutation(s) relative to the reference, "
+            f"none in the binding site: {labels}"
+            + ("..." if len(all_mutations) > 10 else ""),
+        )
+    else:
+        total = sum(r.n_compared for r in checked)
+        report.add(
+            "mutation-check",
+            PASS,
+            f"every one of {total} aligned residue(s) matches the reference "
+            "sequence",
+        )
+
+    fusions = [r for r in checked if r.is_fusion]
+    if fusions:
+        report.add(
+            "fusion-construct",
+            WARN,
+            "chain(s) "
+            + ", ".join(r.chain for r in fusions)
+            + " carry more than one protein: "
+            + "; ".join(
+                f"{r.chain} = "
+                + " + ".join(
+                    f"{s.accession} over {s.range_label}" for s in r.segments
+                )
+                for r in fusions
+            ),
+            remedy="Fusion partners are crystallisation scaffolds. Check "
+            "that the detected site lies in the protein you mean to dock "
+            "into, and not at the interface with the scaffold.",
+        )

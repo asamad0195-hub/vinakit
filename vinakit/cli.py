@@ -214,6 +214,12 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
         help="skip redocking the co-crystal ligand",
     )
     group.add_argument(
+        "--no-mutation-check", dest="check_mutations", action="store_false",
+        default=None,
+        help="skip comparing the receptor's sequence against UniProt "
+             "(the check needs network access)",
+    )
+    group.add_argument(
         "--seed-replicates", type=int,
         help="dock the top hits with N seeds to test convergence (0 = off)",
     )
@@ -319,6 +325,31 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(box)
     _add_box_options(box)
     box.add_argument("--model", type=int, help="which MODEL to use")
+
+    # variants
+    variants_parser = subparsers.add_parser(
+        "variants",
+        help="compare a structure's sequence against its UniProt reference",
+    )
+    variants_parser.add_argument(
+        "receptor", help="PDB file path or four-character PDB ID"
+    )
+    variants_parser.add_argument(
+        "--chain", action="append", dest="variant_chains", metavar="ID",
+        help="restrict to this chain; repeatable (default: every chain)",
+    )
+    variants_parser.add_argument(
+        "--site-residue", action="append", dest="variant_site", metavar="LABEL",
+        help="binding-site residue such as A:790, so mutations there are "
+             "flagged; repeatable",
+    )
+    variants_parser.add_argument(
+        "--json", action="store_true", help="print the full report as JSON"
+    )
+    variants_parser.add_argument(
+        "--cache-dir", type=Path, default=None,
+        help="where downloaded structures and UniProt entries are kept",
+    )
 
     # prep-ligands
     prep_ligands = subparsers.add_parser(
@@ -664,6 +695,46 @@ def cmd_app(args) -> int:
     )
 
 
+def cmd_variants(args) -> int:
+    """Compare a structure's chains against their reference sequences.
+
+    Exits 0 when every checked chain matches its reference, 1 when a
+    mutation was found, and 3 when nothing could be checked -- so a script
+    can tell "this is wild type" from "I do not know", which is the whole
+    point of the check.
+    """
+    import json as _json
+
+    from . import variants as _variants
+    from .pdbio import load_structure as _load
+
+    cache = args.cache_dir or Path.cwd() / ".vinakit-cache"
+    try:
+        structure = _load(args.receptor, cache_dir=cache)
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        print(f"could not load {args.receptor}: {exc}", file=sys.stderr)
+        return 2
+
+    site = set(args.variant_site or []) or None
+    results = _variants.check_structure(
+        structure,
+        chains=args.variant_chains or None,
+        cache_dir=cache,
+        site_residues=site,
+    )
+
+    if args.json:
+        print(_json.dumps([r.to_dict() for r in results], indent=2))
+    else:
+        print(_variants.summarise(results))
+
+    if not any(r.ok for r in results):
+        return 3
+    if any(r.mutations for r in results if r.ok):
+        return 1
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -680,6 +751,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_init_config(args)
     if args.command == "app":
         return cmd_app(args)
+    if args.command == "variants":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_variants(args)
 
     try:
         config = build_config(_cli_values(args), getattr(args, "config", None))

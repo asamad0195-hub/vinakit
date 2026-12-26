@@ -58,6 +58,8 @@ def create_app(workspace: Optional[Path] = None):
     from .. import admet as admet_mod
     from .. import depict as depict_mod
     from .. import poses as poses_mod
+    from .. import variants as variants_mod
+    from ..pdbio import load_structure
     from .jobs import JobManager
 
     root = Path(workspace or default_workspace()).expanduser().resolve()
@@ -293,6 +295,70 @@ def create_app(workspace: Optional[Path] = None):
             "vina_conf": (directory / "vina.conf").read_text()
             if (directory / "vina.conf").exists()
             else "",
+        }
+
+    @app.get("/api/runs/{run_id}/variants")
+    def run_variants(run_id: str) -> dict[str, Any]:
+        """The sequence-vs-reference report the run already wrote.
+
+        Read from disk rather than recomputed: the report belongs to the
+        receptor as it was prepared, and recomputing it here would silently
+        answer a different question if the file on disk came from a
+        different structure or a different chain selection. A run made
+        before this check existed, or with it switched off, has no file --
+        reported as such, not as a clean result.
+        """
+        directory = run_dir(run_id)
+        path = directory / "variants.json"
+        if not path.exists():
+            return {
+                "available": False,
+                "reason": "this run has no variants.json: it was made with "
+                "--no-mutation-check, or UniProt could not be reached, or it "
+                "predates the check. Run `vinakit variants <receptor>` to "
+                "check the structure on its own.",
+                "chains": [],
+            }
+        try:
+            chains = json.loads(path.read_text())
+        except (ValueError, OSError) as exc:
+            raise HTTPException(
+                status_code=500, detail=f"variants.json is unreadable: {exc}"
+            ) from exc
+        return {"available": True, "reason": "", "chains": chains}
+
+    @app.post("/api/variants")
+    def check_variants_now(payload: dict[str, Any]) -> dict[str, Any]:
+        """Check any structure on demand, without running a screen."""
+        source = str(payload.get("receptor") or "").strip()
+        if not source:
+            raise HTTPException(
+                status_code=400, detail="give a receptor: a PDB ID or a path"
+            )
+
+        candidate = Path(source)
+        if candidate.is_absolute() or source.startswith("."):
+            source = str(safe_path(candidate))
+
+        chains = payload.get("chains") or None
+        site = set(payload.get("site_residues") or []) or None
+
+        try:
+            structure = load_structure(source, cache_dir=root / ".cache")
+            results = variants_mod.check_structure(
+                structure,
+                chains=chains,
+                cache_dir=root / ".cache",
+                site_residues=site,
+            )
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return {
+            "available": True,
+            "reason": "",
+            "chains": [r.to_dict() for r in results],
+            "summary": variants_mod.summarise(results),
         }
 
     @app.get("/api/runs/{run_id}/poses")

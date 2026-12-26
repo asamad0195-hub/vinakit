@@ -231,6 +231,7 @@ more important finding, since a screen depends entirely on ranking.
 | `init-config` | Write a commented example config file |
 | `prep-receptor` | Fetch, repair, protonate, convert to PDBQT |
 | `box` | Find the binding site, write a Vina config |
+| `variants` | Compare a structure's sequence against its UniProt reference |
 | `prep-ligands` | 2D SDF/SMILES → 3D → PDBQT |
 | `dock` | Dock a prepared library against a prepared receptor |
 | `screen` | The whole pipeline |
@@ -268,6 +269,52 @@ Repair policy, deliberately conservative:
 - **Catalytic metals within 8 Å of the box are retained by default.** The
   report also states plainly that Vina has no metal-coordination term, so a
   metal-dependent site is qualitative at best.
+
+### Is it the protein you think it is?
+
+Reconciling SEQRES against the coordinates proves a structure is internally
+consistent. It cannot prove it is the *right* sequence: a construct mutated
+before deposition is perfectly self-consistent, so an active-site mutant
+passes every check above and docks exactly like a wild type. The PDB entry
+for the EGFR gatekeeper mutant T790M looks like plain EGFR to any pipeline
+that reads only coordinates.
+
+So each chain is also compared against the reference sequence its own DBREF
+record names, using **two independent sources**: the SEQADV records, where
+depositors declare every intended difference, and a fresh alignment against
+the UniProt entry. SEQADV is hand-curated and describes the construct;
+the alignment describes the coordinates. Where the two disagree, both are
+reported rather than one being chosen.
+
+What this catches, verified against known cases:
+
+- **Engineered mutations.** 2JIU reports `T790M [binding site; engineered
+  mutation]` together with UniProt's own note that it is a lung-cancer
+  variant with increased kinase activity. 2ITP reports `G719S`, annotated
+  as *more sensitive to gefitinib than wild-type*.
+- **Fusion constructs.** A chain can carry several DBREF records. Chain A
+  of 2RH1 is β2-adrenergic receptor 1–230, T4 lysozyme 1002–1161, then
+  receptor 263–365; each range is compared against its own reference. Read
+  as one protein it reports 26 mutations, every one an artifact; read as
+  three segments it reports the 5 real ones, including T4 lysozyme's
+  C54T/C97A.
+- **Numbering offsets.** 1M17 numbers its chain +24 from P00533. The offset
+  is taken from DBREF *and* re-derived from the alignment, and a
+  disagreement is reported, because every mutation label depends on it.
+- **Tags and cloning artifacts**, which are separated out rather than
+  counted as mutations.
+
+Severity follows position, not count: a surface mutation is noted, one that
+lines the pocket is a warning, because that is the one that changes what the
+run means. The check never guesses — with no DBREF record it says it cannot
+check rather than picking an accession by sequence similarity, and "not
+checked" never renders as "unchanged". It needs network access to UniProt;
+when that fails the run continues and the summary says the check was
+skipped. Turn it off with `--no-mutation-check`, or run it alone:
+
+```bash
+vinakit variants 2JIU --chain A --site-residue A:790
+```
 
 Protonation backends, in order of fidelity: PDBFixer → reduce → Meeko
 templates → Open Babel. Meeko's own templates rank **above** Open Babel
