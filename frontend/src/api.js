@@ -1,0 +1,80 @@
+// Thin wrapper over the Python API. Every call goes through one place so
+// that an error from the server reaches the UI as a readable message rather
+// than an unhandled rejection in the console.
+
+const base = ''
+
+async function request(path, options = {}) {
+  const response = await fetch(base + path, {
+    headers: options.body ? { 'content-type': 'application/json' } : undefined,
+    ...options,
+  })
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`
+    try {
+      const body = await response.json()
+      if (body.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail)
+    } catch {
+      /* the body was not JSON; the status line is all we have */
+    }
+    throw new Error(detail)
+  }
+  return response.json()
+}
+
+export const api = {
+  health: () => request('/api/health'),
+  doctor: () => request('/api/doctor'),
+
+  listJobs: () => request('/api/jobs'),
+  job: (id, withLog = false) => request(`/api/jobs/${id}${withLog ? '?log=true' : ''}`),
+  cancelJob: (id) => request(`/api/jobs/${id}/cancel`, { method: 'POST' }),
+
+  startScreen: (payload) =>
+    request('/api/runs/screen', { method: 'POST', body: JSON.stringify(payload) }),
+
+  listRuns: () => request('/api/runs'),
+  results: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/results`),
+  poses: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/poses`),
+  interactions: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/interactions`),
+  structures: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/structures`),
+  admet: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/admet`),
+  admetFor: (smiles) =>
+    request('/api/admet', { method: 'POST', body: JSON.stringify({ smiles }) }),
+  diagram: (runId, ligand, pose, includeVdw) =>
+    request(
+      `/api/runs/${encodeURIComponent(runId)}/diagram?ligand=${encodeURIComponent(ligand)}` +
+        `&pose=${pose}&include_vdw=${includeVdw ? 'true' : 'false'}`,
+    ),
+
+  fileUrl: (path, format) =>
+    `/api/file?path=${encodeURIComponent(path)}` + (format ? `&format=${format}` : ''),
+  fetchFile: async (path, format) => {
+    const response = await fetch(api.fileUrl(path, format))
+    if (!response.ok) throw new Error(`could not read ${path}`)
+    return response.text()
+  },
+
+  upload: async (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    const response = await fetch('/api/upload', { method: 'POST', body: form })
+    if (!response.ok) throw new Error('upload failed')
+    return response.json()
+  },
+}
+
+// Subscribe to a job's progress. Returns an unsubscribe function.
+export function watchJob(id, onUpdate, onEnd) {
+  const source = new EventSource(`/api/jobs/${id}/stream`)
+  source.onmessage = (event) => {
+    const snapshot = JSON.parse(event.data)
+    onUpdate(snapshot)
+    if (['succeeded', 'failed', 'cancelled'].includes(snapshot.status)) {
+      source.close()
+      onEnd?.(snapshot)
+    }
+  }
+  source.onerror = () => source.close()
+  return () => source.close()
+}

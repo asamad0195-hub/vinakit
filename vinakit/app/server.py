@@ -1,0 +1,884 @@
+"""
+HTTP API for the desktop app.
+
+The server is a thin layer. It does not reimplement any science: every
+endpoint either starts a pipeline subprocess (see :mod:`vinakit.app.jobs`)
+or reads what a finished run wrote to disk. That is deliberate -- the run
+directory, not the app's memory, is the record, so closing the window loses
+nothing and a run can be opened again later or inspected outside the app.
+
+File access is confined to the workspace. Every path that arrives from the
+client is resolved and checked to be inside it before anything is opened,
+because the viewer legitimately needs to fetch arbitrary structure files
+from a run directory and that is exactly the shape of a path-traversal bug.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import re
+import shutil
+import tempfile
+from pathlib import Path
+from typing import Any, Optional
+
+from ..logging_setup import get_logger
+
+log = get_logger("app.server")
+
+
+def _require_fastapi():
+    try:
+        import fastapi  # noqa: F401
+    except ImportError as exc:  # pragma: no cover
+        raise SystemExit(
+            "The vinakit app needs FastAPI and Uvicorn:\n"
+            "    python -m pip install 'fastapi' 'uvicorn[standard]' python-multipart\n"
+        ) from exc
+
+
+def create_app(workspace: Optional[Path] = None):
+    """Build the FastAPI application."""
+    _require_fastapi()
+
+    from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import (
+        FileResponse,
+        HTMLResponse,
+        JSONResponse,
+        PlainTextResponse,
+        Response,
+        StreamingResponse,
+    )
+    from fastapi.staticfiles import StaticFiles
+
+    from .. import admet as admet_mod
+    from .. import depict as depict_mod
+    from .. import poses as poses_mod
+    from .jobs import JobManager
+
+    root = Path(workspace or default_workspace()).expanduser().resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    manager = JobManager(root)
+
+    app = FastAPI(title="vinakit", version=_version(), docs_url="/api/docs")
+    app.add_middleware(
+        CORSMiddleware,
+        # The UI is served from this same process in the packaged app; in
+        # development Vite serves it from another port.
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.state.workspace = root
+    app.state.jobs = manager
+
+    # -- helpers -----------------------------------------------------------
+
+    def safe_path(raw: str) -> Path:
+        """Resolve a client-supplied path, refusing anything outside root.
+
+        ``resolve()`` follows symlinks, so a link planted inside the
+        workspace cannot be used to read elsewhere either.
+        """
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        resolved = candidate.resolve()
+        if resolved != root and root not in resolved.parents:
+            raise HTTPException(
+                status_code=403,
+                detail="path is outside the workspace",
+            )
+        return resolved
+
+    def run_dir(run_id: str) -> Path:
+        path = safe_path(run_id if os.path.isabs(run_id) else str(root / run_id))
+        if not path.is_dir():
+            raise HTTPException(status_code=404, detail=f"no run directory {run_id}")
+        return path
+
+    # -- metadata ----------------------------------------------------------
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "version": _version(),
+            "workspace": str(root),
+        }
+
+    @app.get("/api/doctor")
+    def doctor() -> dict[str, Any]:
+        """Backend availability, as the CLI's ``doctor`` reports it."""
+        from .. import deps
+
+        entries: list[dict[str, Any]] = []
+        for dependency, available, detail in deps.report():
+            entries.append(
+                {
+                    "key": dependency.key,
+                    "name": dependency.name,
+                    "required": dependency.required,
+                    "available": available,
+                    "detail": detail,
+                    "purpose": dependency.purpose,
+                    "install": dependency.install,
+                    "note": dependency.note,
+                }
+            )
+        missing = [e for e in entries if e["required"] and not e["available"]]
+        return {
+            "dependencies": entries,
+            "ready": not missing,
+            "missing_required": [e["name"] for e in missing],
+        }
+
+    # -- jobs --------------------------------------------------------------
+
+    @app.get("/api/jobs")
+    def list_jobs() -> dict[str, Any]:
+        return {"jobs": [j.as_dict() for j in manager.list()]}
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: str, log_: bool = Query(False, alias="log")) -> dict[str, Any]:
+        job = manager.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="no such job")
+        return job.as_dict(include_log=log_)
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel_job(job_id: str) -> dict[str, Any]:
+        if not manager.cancel(job_id):
+            raise HTTPException(status_code=409, detail="job is not running")
+        return {"ok": True}
+
+    @app.get("/api/jobs/{job_id}/stream")
+    def stream_job(job_id: str):
+        """Server-sent events: one message per change, ending with the result."""
+        if manager.get(job_id) is None:
+            raise HTTPException(status_code=404, detail="no such job")
+
+        def generate():
+            for snapshot in manager.watch(job_id):
+                yield f"data: {json.dumps(snapshot)}\n\n"
+
+        return StreamingResponse(
+            generate(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    # -- starting work -----------------------------------------------------
+
+    @app.post("/api/runs/screen")
+    def start_screen(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Run the whole pipeline."""
+        args, label, outdir = _screen_args(payload, root)
+        job = manager.submit(args, kind="screen", label=label, outdir=outdir)
+        return job.as_dict()
+
+    @app.post("/api/runs/prep-receptor")
+    def start_prep_receptor(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        source = _structure_source(payload, root)
+        outdir = _new_run_dir(root, payload.get("name") or "receptor")
+        args = ["prep-receptor", source, "-o", str(outdir), "--non-interactive"]
+        args += _common_receptor_args(payload)
+        job = manager.submit(args, kind="prep-receptor", label=source, outdir=outdir)
+        return job.as_dict()
+
+    @app.post("/api/runs/prep-ligands")
+    def start_prep_ligands(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        ligands = _materialise_ligands(payload, root)
+        outdir = _new_run_dir(root, payload.get("name") or "ligands")
+        args = ["prep-ligands", str(ligands), "-o", str(outdir), "--non-interactive"]
+        if payload.get("ph") is not None:
+            args += ["--ph", str(payload["ph"])]
+        job = manager.submit(
+            args, kind="prep-ligands", label=ligands.name, outdir=outdir
+        )
+        return job.as_dict()
+
+    @app.post("/api/runs/box")
+    def start_box(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        source = _structure_source(payload, root)
+        outdir = _new_run_dir(root, payload.get("name") or "box")
+        args = ["box", source, "-o", str(outdir), "--non-interactive"]
+        if payload.get("site_ligand"):
+            args += ["--site-ligand", str(payload["site_ligand"])]
+        if payload.get("site_residues"):
+            args += ["--site-residues", ",".join(payload["site_residues"])]
+        if payload.get("blind"):
+            args.append("--blind")
+        job = manager.submit(args, kind="box", label=source, outdir=outdir)
+        return job.as_dict()
+
+    # -- uploads -----------------------------------------------------------
+
+    @app.post("/api/upload")
+    async def upload(file: UploadFile = File(...)) -> dict[str, Any]:
+        """Store an uploaded structure or library inside the workspace."""
+        uploads = root / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        # Keep the extension (the pipeline dispatches on it) but never trust
+        # the rest of the client-supplied name.
+        suffix = "".join(Path(file.filename or "upload").suffixes)[:16]
+        stem = Path(file.filename or "upload").stem[:64]
+        safe_stem = "".join(c for c in stem if c.isalnum() or c in "-_") or "upload"
+        target = uploads / f"{safe_stem}{suffix}"
+        counter = 1
+        while target.exists():
+            target = uploads / f"{safe_stem}-{counter}{suffix}"
+            counter += 1
+
+        with target.open("wb") as handle:
+            shutil.copyfileobj(file.file, handle)
+
+        return {
+            "path": str(target),
+            "name": target.name,
+            "bytes": target.stat().st_size,
+        }
+
+    # -- reading finished runs ---------------------------------------------
+
+    @app.get("/api/runs")
+    def list_runs() -> dict[str, Any]:
+        runs: list[dict[str, Any]] = []
+        for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            if not entry.is_dir() or entry.name == "uploads":
+                continue
+            runs.append(
+                {
+                    "id": entry.name,
+                    "path": str(entry),
+                    "modified": entry.stat().st_mtime,
+                    "has_results": (entry / "results.csv").exists(),
+                    "has_summary": (entry / "summary.txt").exists(),
+                }
+            )
+        return {"runs": runs}
+
+    @app.get("/api/runs/{run_id}/results")
+    def results(run_id: str) -> dict[str, Any]:
+        directory = run_dir(run_id)
+        csv_path = directory / "results.csv"
+        if not csv_path.exists():
+            raise HTTPException(status_code=404, detail="this run has no results.csv")
+
+        with csv_path.open(newline="") as handle:
+            rows = [dict(r) for r in csv.DictReader(handle)]
+
+        for row in rows:
+            for key, value in list(row.items()):
+                row[key] = _coerce(value)
+
+        summary_path = directory / "summary.txt"
+        config_path = directory / "config.resolved.yaml"
+        return {
+            "rows": rows,
+            "columns": list(rows[0].keys()) if rows else [],
+            "summary": summary_path.read_text() if summary_path.exists() else "",
+            "config": config_path.read_text() if config_path.exists() else "",
+            "vina_conf": (directory / "vina.conf").read_text()
+            if (directory / "vina.conf").exists()
+            else "",
+        }
+
+    @app.get("/api/runs/{run_id}/poses")
+    def run_poses(run_id: str, max_modes: int = Query(20)) -> dict[str, Any]:
+        directory = run_dir(run_id)
+        analysis = poses_mod.analyse_run(directory, max_modes=max_modes)
+        comparisons = poses_mod.compare_run_to_crystal(analysis)
+        payload = analysis.as_dict()
+        payload["comparisons"] = [c.as_dict() for c in comparisons]
+        return payload
+
+    @app.get("/api/runs/{run_id}/interactions")
+    def run_interactions(run_id: str) -> dict[str, Any]:
+        directory = run_dir(run_id)
+        out: dict[str, Any] = {"matrix": [], "types": [], "frequency": []}
+        for key, name in (
+            ("matrix", "interaction_matrix.csv"),
+            ("types", "interaction_matrix_types.csv"),
+            ("frequency", "interaction_matrix_residue_frequency.csv"),
+        ):
+            path = directory / name
+            if path.exists():
+                with path.open(newline="") as handle:
+                    out[key] = [dict(r) for r in csv.DictReader(handle)]
+        return out
+
+    @app.get("/api/runs/{run_id}/diagram")
+    def diagram(
+        run_id: str,
+        ligand: str = Query(...),
+        pose: int = Query(1),
+        include_vdw: bool = Query(False),
+        fmt: str = Query("json"),
+    ):
+        """2D interaction diagram for one pose."""
+        directory = run_dir(run_id)
+        sdf = _find_pose_sdf(directory, ligand, pose)
+        if sdf is None:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"no interaction SDF for {ligand} pose {pose}. Interaction "
+                    "analysis runs only for the top-ranked poses of a run."
+                ),
+            )
+
+        by_residue = _residues_for_ligand(directory, ligand)
+        rendered = depict_mod.render(
+            sdf,
+            by_residue,
+            ligand_name=ligand,
+            include_vdw=include_vdw,
+        )
+        if fmt == "svg":
+            if not rendered.ok:
+                raise HTTPException(status_code=500, detail=rendered.error)
+            return Response(content=rendered.svg, media_type="image/svg+xml")
+        return rendered.as_dict()
+
+    @app.get("/api/runs/{run_id}/admet")
+    def run_admet(run_id: str, fragment_mode: bool = Query(False)) -> dict[str, Any]:
+        """Profile every input compound of a run."""
+        directory = run_dir(run_id)
+        entries = _library_entries(directory)
+        if not entries:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "could not recover this run's input library. ADMET "
+                    "profiling needs the SMILES that were docked."
+                ),
+            )
+        profiles = admet_mod.profile_many(entries, fragment_mode=fragment_mode)
+        return {
+            "profiles": [p.as_dict() for p in profiles],
+            "caveats": admet_mod.STANDING_CAVEATS,
+        }
+
+    @app.post("/api/admet")
+    def admet_adhoc(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Profile SMILES supplied directly, with no run attached."""
+        raw = payload.get("smiles") or []
+        if isinstance(raw, str):
+            raw = [line for line in raw.splitlines() if line.strip()]
+        entries: list[tuple[str, str]] = []
+        for line in raw:
+            parts = str(line).split(None, 1)
+            if not parts:
+                continue
+            entries.append((parts[0], parts[1].strip() if len(parts) > 1 else parts[0]))
+        if not entries:
+            raise HTTPException(status_code=400, detail="no SMILES supplied")
+        profiles = admet_mod.profile_many(
+            entries, fragment_mode=bool(payload.get("fragment_mode"))
+        )
+        return {
+            "profiles": [p.as_dict() for p in profiles],
+            "caveats": admet_mod.STANDING_CAVEATS,
+        }
+
+    # -- raw files for the 3D viewer ---------------------------------------
+
+    @app.get("/api/file")
+    def get_file(path: str = Query(...), format: str = Query("")):
+        """Serve a structure file from inside the workspace.
+
+        ``format=pdb`` converts a PDBQT on the way out. The 3D viewer needs
+        that: PDBQT is AutoDock's own format and no browser molecular viewer
+        parses it, so a docked pose served verbatim loads as an empty model
+        and simply fails to appear, with no error anywhere.
+        """
+        resolved = safe_path(path)
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail="no such file")
+        if resolved.stat().st_size > 64 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="file is too large to serve")
+
+        text = resolved.read_text(errors="replace")
+        if format == "pdb" and resolved.suffix.lower() == ".pdbqt":
+            text = pdbqt_to_pdb(text)
+        return PlainTextResponse(text, media_type="text/plain")
+
+    @app.get("/api/runs/{run_id}/structures")
+    def structures(run_id: str) -> dict[str, Any]:
+        """Everything in a run the 3D viewer can load."""
+        directory = run_dir(run_id)
+        receptor_dir = directory / "receptor"
+
+        def listing(folder: Path, pattern: str) -> list[dict[str, str]]:
+            if not folder.is_dir():
+                return []
+            return [
+                {"name": p.name, "path": str(p)}
+                for p in sorted(folder.glob(pattern))
+            ]
+
+        crystal, resname = poses_mod.find_crystal_ligand(directory)
+        return {
+            "receptor": listing(receptor_dir, "*.pdb") + listing(receptor_dir, "*.pdbqt"),
+            "poses": listing(directory / "poses", "*.pdbqt"),
+            "docked": listing(directory / "docked", "*.pdbqt"),
+            "crystal_ligand": {"path": str(crystal), "resname": resname}
+            if crystal
+            else None,
+            "box": _parse_vina_conf(directory / "vina.conf"),
+        }
+
+    # -- the UI itself -----------------------------------------------------
+
+    static = _frontend_dir()
+    if static is not None:
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(static / "assets")),
+            name="assets",
+        )
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa(full_path: str = ""):
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="no such endpoint")
+            index = static / "index.html"
+            if not index.exists():
+                return HTMLResponse(_placeholder_page(), status_code=200)
+            return FileResponse(index)
+    else:
+
+        @app.get("/", include_in_schema=False)
+        def placeholder():
+            return HTMLResponse(_placeholder_page())
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Request translation
+# ---------------------------------------------------------------------------
+
+
+def _screen_args(payload: dict[str, Any], root: Path) -> tuple[list[str], str, Path]:
+    """Turn the UI's form into a ``vinakit screen`` command line."""
+    source = _structure_source(payload, root)
+    ligands = _materialise_ligands(payload, root)
+    outdir = _new_run_dir(root, payload.get("name") or source)
+
+    args = [
+        "screen",
+        source,
+        "--ligands",
+        str(ligands),
+        "-o",
+        str(outdir),
+        "--non-interactive",
+    ]
+    args += _common_receptor_args(payload)
+
+    if payload.get("site_ligand"):
+        args += ["--site-ligand", str(payload["site_ligand"])]
+    if payload.get("site_residues"):
+        args += ["--site-residues", ",".join(payload["site_residues"])]
+    if payload.get("blind"):
+        args.append("--blind")
+
+    centre = payload.get("box_center")
+    size = payload.get("box_size")
+    if centre and len(centre) == 3:
+        args += ["--center", ",".join(str(v) for v in centre)]
+    if size and len(size) == 3:
+        args += ["--size", ",".join(str(v) for v in size)]
+
+    for flag, key in (
+        ("--exhaustiveness", "exhaustiveness"),
+        ("--num-modes", "num_modes"),
+        ("--seed", "seed"),
+        ("--top-n", "top_n"),
+        ("--scoring", "scoring"),
+    ):
+        if payload.get(key) is not None:
+            args += [flag, str(payload[key])]
+
+    if payload.get("strict"):
+        args.append("--strict")
+    if payload.get("no_redock"):
+        args.append("--no-redock-native")
+
+    return args, source, outdir
+
+
+def _common_receptor_args(payload: dict[str, Any]) -> list[str]:
+    args: list[str] = []
+    if payload.get("ph") is not None:
+        args += ["--ph", str(payload["ph"])]
+    if payload.get("chains"):
+        args += ["--chains", ",".join(payload["chains"])]
+    if payload.get("keep_waters"):
+        args.append("--keep-waters")
+    if payload.get("keep_het"):
+        args += ["--keep-het", ",".join(payload["keep_het"])]
+    return args
+
+
+def _structure_source(payload: dict[str, Any], root: Path) -> str:
+    """A PDB ID or an uploaded file path."""
+    if payload.get("receptor_path"):
+        path = Path(payload["receptor_path"]).expanduser().resolve()
+        if root not in path.parents and path != root:
+            raise ValueError("receptor path is outside the workspace")
+        return str(path)
+    pdb_id = str(payload.get("pdb_id") or "").strip()
+    if not pdb_id:
+        raise ValueError("give either a PDB ID or an uploaded receptor file")
+    return pdb_id
+
+
+def _materialise_ligands(payload: dict[str, Any], root: Path) -> Path:
+    """Get the library onto disk, whether typed in or uploaded."""
+    if payload.get("ligands_path"):
+        path = Path(payload["ligands_path"]).expanduser().resolve()
+        if not path.exists():
+            raise ValueError(f"ligand file not found: {path}")
+        return path
+
+    text = str(payload.get("ligands_text") or "").strip()
+    if not text:
+        raise ValueError("no ligands supplied")
+
+    uploads = root / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=".smi", prefix="library-", dir=uploads, delete=False
+    )
+    with handle:
+        handle.write(text if text.endswith("\n") else text + "\n")
+    return Path(handle.name)
+
+
+def _new_run_dir(root: Path, label: str) -> Path:
+    import re
+    from datetime import datetime
+
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", str(label)).strip("-")[:40] or "run"
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = root / f"{stem}-{stamp}"
+    counter = 1
+    while path.exists():
+        path = root / f"{stem}-{stamp}-{counter}"
+        counter += 1
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Reading what a run produced
+# ---------------------------------------------------------------------------
+
+
+def _coerce(value: str) -> Any:
+    """CSV gives strings; the UI wants numbers it can sort."""
+    if value is None or value == "":
+        return None
+    text = str(value).strip()
+    lowered = text.lower()
+    if lowered in {"true", "yes"}:
+        return True
+    if lowered in {"false", "no"}:
+        return False
+    try:
+        if text.lstrip("-+").isdigit():
+            return int(text)
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
+    folder = directory / "interactions"
+    if not folder.is_dir():
+        return None
+    candidates = [
+        folder / f"{ligand}_out_pose{pose}.sdf",
+        folder / f"{ligand}_pose{pose}.sdf",
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    for path in folder.glob(f"{ligand}*pose{pose}.sdf"):
+        return path
+    return None
+
+
+def _residues_for_ligand(directory: Path, ligand: str) -> dict[str, list[str]]:
+    """Recover one ligand's contacts from the run's interaction matrix.
+
+    The matrix is written with **ligands as rows and residues as columns**,
+    and its first column header is empty. Ligand names there carry the
+    variant suffix the pipeline assigns -- "gefitinib [protomer 2/2]" --
+    whereas pose files use a filesystem-safe form,
+    "gefitinib_protomer2of2". Both spellings are accepted so a caller can
+    pass whichever one it happens to hold.
+    """
+    types_csv = directory / "interaction_matrix_types.csv"
+    if not types_csv.exists():
+        return {}
+
+    def normalise(name: str) -> str:
+        # Fold "2of2" to "22" so the pose-file spelling of a protomer
+        # matches the display spelling "[protomer 2/2]" the matrix uses.
+        folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    wanted = normalise(ligand)
+
+    with types_csv.open(newline="") as handle:
+        rows = list(csv.reader(handle))
+
+    if not rows:
+        return {}
+
+    header = rows[0]
+    residues = header[1:]
+
+    for row in rows[1:]:
+        if not row:
+            continue
+        if normalise(row[0]) != wanted:
+            continue
+        by_residue: dict[str, list[str]] = {}
+        for residue, cell in zip(residues, row[1:]):
+            if not cell or not cell.strip():
+                continue
+            kinds = [
+                k.strip()
+                for k in str(cell).replace(";", ",").split(",")
+                if k.strip()
+            ]
+            if kinds:
+                by_residue[residue.strip()] = kinds
+        return by_residue
+
+    return {}
+
+
+def _library_entries(directory: Path) -> list[tuple[str, str]]:
+    """Recover ``(smiles, name)`` for the compounds a run docked."""
+    config = directory / "config.resolved.yaml"
+    source: Optional[Path] = None
+    if config.exists():
+        try:
+            import yaml
+
+            data = yaml.safe_load(config.read_text()) or {}
+            raw = data.get("ligands")
+            if raw:
+                candidate = Path(str(raw))
+                if candidate.exists():
+                    source = candidate
+        except Exception as exc:
+            log.debug("could not read resolved config: %s", exc)
+
+    if source is None:
+        return []
+
+    entries: list[tuple[str, str]] = []
+    suffix = source.suffix.lower()
+    if suffix in {".smi", ".smiles", ".txt", ".ism"}:
+        for line in source.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split(None, 1)
+            entries.append(
+                (parts[0], parts[1].strip() if len(parts) > 1 else parts[0])
+            )
+    elif suffix in {".sdf", ".mol"}:
+        try:
+            from rdkit import Chem
+
+            for index, mol in enumerate(Chem.SDMolSupplier(str(source))):
+                if mol is None:
+                    continue
+                name = (
+                    mol.GetProp("_Name")
+                    if mol.HasProp("_Name")
+                    else f"record_{index + 1}"
+                )
+                entries.append((Chem.MolToSmiles(mol), name))
+        except Exception as exc:
+            log.debug("could not read SDF library: %s", exc)
+    return entries
+
+
+#: AutoDock atom types that are not element symbols. Vina encodes
+#: hydrogen-bonding and aromaticity into the type, so the last columns of a
+#: PDBQT are not the element: an aromatic carbon is "A", a hydrogen-bond
+#: accepting oxygen is "OA", a polar hydrogen is "HD". Writing those into a
+#: PDB's element column gives a viewer nonsense elements, which it then
+#: colours and sizes as nonsense.
+AUTODOCK_TYPE_TO_ELEMENT = {
+    "A": "C",
+    "C": "C",
+    "NA": "N",
+    "NS": "N",
+    "N": "N",
+    "OA": "O",
+    "OS": "O",
+    "O": "O",
+    "SA": "S",
+    "S": "S",
+    "HD": "H",
+    "H": "H",
+    "G0": "C",
+    "G1": "C",
+    "CG0": "C",
+    "CG1": "C",
+}
+
+
+def pdbqt_to_pdb(text: str) -> str:
+    """Convert PDBQT text to PDB that a browser viewer can read.
+
+    PDBQT is a PDB with two extra columns -- partial charge and AutoDock
+    atom type -- and with the ligand's torsion tree expressed as
+    ROOT/BRANCH/TORSDOF records. Truncating each coordinate line at column
+    66 drops the extra columns, and the atom type is mapped back to a real
+    element symbol rather than discarded, so the viewer colours carbon as
+    carbon instead of guessing from the atom name.
+
+    MODEL/ENDMDL records are preserved, so a multi-model output stays
+    multi-model.
+    """
+    out: list[str] = []
+    for line in text.splitlines():
+        record = line[:6]
+        if record in ("ATOM  ", "HETATM"):
+            padded = line.ljust(80)
+            autodock_type = padded[77:79].strip().upper()
+            element = AUTODOCK_TYPE_TO_ELEMENT.get(
+                autodock_type,
+                # An unmapped two-letter type is usually already an element
+                # (metals, halogens): title-case it so "CL" becomes "Cl".
+                autodock_type.title() if autodock_type else "",
+            )
+            out.append(f"{padded[:66]}          {element:>2}")
+        else:
+            # Match the record name exactly. A prefix test is wrong here and
+            # quietly destructive: PDBQT's torsion-tree records ENDROOT and
+            # ENDBRANCH both begin with "END", so a prefix match copies them
+            # into the PDB, where a parser reading "END" stops at the first
+            # one and renders a single atom instead of the ligand.
+            #
+            # ROOT, BRANCH, ENDBRANCH, ENDROOT, TORSDOF and REMARK are all
+            # dropped: they carry no coordinates and PDB has no equivalent.
+            name = line.split()[0] if line.split() else ""
+            if name in {"MODEL", "ENDMDL", "TER", "END"}:
+                out.append(line)
+    if not out or not out[-1].startswith("END"):
+        out.append("END")
+    return "\n".join(out) + "\n"
+
+
+def _parse_vina_conf(path: Path) -> Optional[dict[str, float]]:
+    """Read the grid box back out of the Vina config, for the 3D overlay."""
+    if not path.exists():
+        return None
+    box: dict[str, float] = {}
+    for line in path.read_text().splitlines():
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        if key in {
+            "center_x",
+            "center_y",
+            "center_z",
+            "size_x",
+            "size_y",
+            "size_z",
+        }:
+            try:
+                box[key] = float(value.strip())
+            except ValueError:
+                continue
+    return box or None
+
+
+# ---------------------------------------------------------------------------
+# Packaging helpers
+# ---------------------------------------------------------------------------
+
+
+def default_workspace() -> Path:
+    """Where runs are stored when the user has not chosen somewhere."""
+    override = os.environ.get("VINAKIT_WORKSPACE")
+    if override:
+        return Path(override)
+    return Path.home() / "vinakit-runs"
+
+
+def _version() -> str:
+    from .. import __version__
+
+    return __version__
+
+
+def _frontend_dir() -> Optional[Path]:
+    """The built UI, when one has been bundled next to this module."""
+    candidate = Path(__file__).parent / "static"
+    if (candidate / "index.html").exists():
+        return candidate
+    return None
+
+
+def _placeholder_page() -> str:
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<title>vinakit</title>"
+        "<style>body{background:#020617;color:#e2e8f0;font:16px/1.6 "
+        "ui-sans-serif,system-ui,sans-serif;display:grid;place-items:center;"
+        "height:100vh;margin:0}code{background:#0f172a;padding:2px 6px;"
+        "border-radius:6px;color:#7dd3fc}div{max-width:38rem;padding:2rem}"
+        "h1{font-weight:700;letter-spacing:-0.02em}</style></head><body><div>"
+        "<h1>vinakit</h1><p>The API is running, but the user interface has "
+        "not been built into this installation.</p>"
+        "<p>Build it with <code>npm install &amp;&amp; npm run build</code> "
+        "in <code>frontend/</code>, or run the dev server with "
+        "<code>npm run dev</code> and open "
+        "<code>http://localhost:5173</code>.</p>"
+        "<p>The API itself is documented at <code>/api/docs</code>.</p>"
+        "</div></body></html>"
+    )
+
+
+def serve(
+    workspace: Optional[Path] = None,
+    host: str = "127.0.0.1",
+    port: int = 8731,
+    reload: bool = False,
+) -> None:
+    """Run the API server."""
+    import uvicorn
+
+    uvicorn.run(
+        create_app(workspace),
+        host=host,
+        port=port,
+        reload=reload,
+        log_level="info",
+    )

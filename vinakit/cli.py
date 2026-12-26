@@ -262,6 +262,35 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable output"
     )
 
+    # app
+    gui = subparsers.add_parser(
+        "app",
+        help="launch the desktop application",
+        description="Open the vinakit desktop app: receptor preparation, "
+        "binding-site selection, docking, pose inspection in 3D and 2D, "
+        "virtual screening and compound profiling, in a window.",
+    )
+    gui.add_argument(
+        "--workspace",
+        type=Path,
+        default=None,
+        help="where runs are stored (default: ~/vinakit-runs)",
+    )
+    gui.add_argument("--host", default="127.0.0.1", help="API bind address")
+    gui.add_argument(
+        "--port", type=int, default=8731, help="API port (default: 8731)"
+    )
+    gui.add_argument(
+        "--server-only",
+        action="store_true",
+        help="run only the HTTP API, without opening a window",
+    )
+    gui.add_argument(
+        "--browser",
+        action="store_true",
+        help="open in the default web browser instead of a native window",
+    )
+
     # init-config
     init = subparsers.add_parser(
         "init-config", help="write a commented example config file"
@@ -604,6 +633,37 @@ def cmd_dock(config: Config) -> int:
 # ---------------------------------------------------------------------------
 
 
+def cmd_app(args) -> int:
+    """Launch the desktop app, or just its API server.
+
+    By default this opens a native window. ``--server-only`` keeps it a
+    plain HTTP server, which is what the frontend dev loop and any remote
+    use want.
+    """
+    from pathlib import Path as _Path
+
+    try:
+        from .app import server as app_server
+    except SystemExit as exc:
+        print(str(exc), file=sys.stderr)
+        return 4
+
+    workspace = _Path(args.workspace).expanduser() if args.workspace else None
+
+    if args.server_only:
+        app_server.serve(workspace, host=args.host, port=args.port)
+        return 0
+
+    from .app import window
+
+    return window.launch(
+        workspace=workspace,
+        host=args.host,
+        port=args.port,
+        open_browser=args.browser,
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -618,6 +678,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return cmd_doctor(args)
     if args.command == "init-config":
         return cmd_init_config(args)
+    if args.command == "app":
+        return cmd_app(args)
 
     try:
         config = build_config(_cli_values(args), getattr(args, "config", None))

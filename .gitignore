@@ -16,3 +16,8 @@ validation/*.out
 
 # macOS
 .DS_Store
+
+# Frontend build inputs; the built UI under vinakit/app/static is committed
+# so a pip install ships a working window without needing Node.
+frontend/node_modules/
+frontend/dist/

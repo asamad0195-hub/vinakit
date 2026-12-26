@@ -470,7 +470,24 @@ def compare_to_crystal(ligand: LigandPoses, crystal_resname: str = "") -> Crysta
             break
 
     if comparison.mode1_rmsd is None:
-        comparison.verdict = "no crystal reference for this ligand"
+        # Distinguish "this run has no crystal ligand" from "this run has
+        # one, but it is a different compound". Both leave the RMSD columns
+        # empty; only the first is a limitation of the run. The second is
+        # the ordinary case in a screen, where one co-crystal ligand sits
+        # alongside a library of unrelated compounds, and reporting it as a
+        # missing reference reads like something went wrong.
+        if crystal_resname:
+            comparison.verdict = (
+                f"{ligand.ligand} is not the co-crystal ligand "
+                f"({crystal_resname}), so there is no experimental pose of "
+                "this compound to measure against. RMSD is only meaningful "
+                "between two conformations of the same molecule."
+            )
+        else:
+            comparison.verdict = (
+                "this run has no co-crystal ligand, so no docked pose can be "
+                "compared with an experimental one"
+            )
         return comparison
 
     comparison.scoring_recovers = comparison.mode1_rmsd <= RECOVERY_RMSD

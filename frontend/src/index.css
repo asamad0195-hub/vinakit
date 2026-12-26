@@ -1,0 +1,41 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+html, body, #root { height: 100%; }
+
+body {
+  background: #070b14;
+  color: #dbe4f0;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* A quiet scrollbar. The default light one is jarring on this surface. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: #1d2b44;
+  border-radius: 6px;
+  border: 2px solid #070b14;
+}
+::-webkit-scrollbar-thumb:hover { background: #2a3b57; }
+
+:focus-visible {
+  outline: 2px solid #4cc9d9;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Numeric columns line up only with tabular figures. */
+.tnum { font-variant-numeric: tabular-nums; }
