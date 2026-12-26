@@ -150,6 +150,85 @@ def choose_backend(preference: str = "auto") -> str:
 # ---------------------------------------------------------------------------
 
 
+def _protein_molecule(receptor_pdb: Path, result: "InteractionSet"):
+    """Build a ProLIF protein molecule, with bonds from residue templates.
+
+    A PDB carries no bond records for standard residues, so something has to
+    supply them. The three available routes are not equivalent, and the
+    difference is silent:
+
+    ``MDAnalysis default inferrer``
+        Guesses bonds from interatomic distances, then infers bond orders
+        and formal charges. The distance guess is unsafe on a protonated
+        receptor: on 1M17 it produced a hydrogen bonded to three heavy atoms
+        and RDKit raised ``AtomValenceException``, aborting the analysis.
+
+    ``MDAnalysis with inferrer=None``
+        Skips inference, so it never crashes -- and never perceives
+        anything. Measured on this receptor: **0 aromatic atoms and 0 formal
+        charges**, against 158 and 99 from the template route. Pi-stacking,
+        pi-cation and every salt bridge would be absent from the results
+        with no error to say so. This is the trap the module docstring warns
+        about, so it is used only as a last resort and the caller is told.
+
+    ``RDKit's PDB reader`` (preferred)
+        Assigns bonds from its built-in residue templates rather than from
+        distances, which is both correct for standard residues and immune to
+        the valence failure above. Formal charges come from the PDB's own
+        charge columns, which Open Babel writes.
+
+    Sanitisation deliberately skips ``SANITIZE_PROPERTIES``: a receptor
+    straight out of a protonation tool routinely has one or two residues
+    whose valences do not satisfy RDKit, and failing the whole analysis for
+    them would be worse than perceiving the other 300 correctly.
+    """
+    receptor_pdb = Path(receptor_pdb)
+
+    try:
+        import prolif  # noqa: PLC0415
+        from rdkit import Chem  # noqa: PLC0415
+
+        mol = Chem.MolFromPDBFile(
+            str(receptor_pdb), removeHs=False, sanitize=False
+        )
+        if mol is not None and mol.GetNumAtoms():
+            Chem.SanitizeMol(
+                mol,
+                Chem.SanitizeFlags.SANITIZE_ALL
+                ^ Chem.SanitizeFlags.SANITIZE_PROPERTIES,
+            )
+            return prolif.Molecule.from_rdkit(mol), "rdkit-templates"
+    except Exception as exc:
+        log.debug("RDKit template perception failed: %s", exc)
+
+    try:
+        import MDAnalysis as mda  # noqa: PLC0415
+        import prolif  # noqa: PLC0415
+
+        universe = mda.Universe(str(receptor_pdb))
+        protein = universe.select_atoms("protein")
+        if protein.n_atoms == 0:
+            result.notes.append("no protein atoms found by MDAnalysis")
+            return None, "none"
+        molecule = prolif.Molecule.from_mda(protein, inferrer=None)
+        result.notes.append(
+            "Bond orders could not be perceived from residue templates, so "
+            "the receptor was read without chemical inference. Aromatic "
+            "rings and formal charges are NOT perceived on this path: "
+            "pi-stacking, pi-cation and salt-bridge interactions are "
+            "missing from these results rather than absent from the pose."
+        )
+        log.warning(
+            "receptor read without bond-order inference: aromatic and ionic "
+            "interactions will not be detected for %s",
+            receptor_pdb.name,
+        )
+        return molecule, "mda-no-inference"
+    except Exception as exc:
+        result.notes.append(f"receptor could not be read for analysis: {exc}")
+        return None, "none"
+
+
 def analyse_prolif(
     receptor_pdb: Path,
     pose_sdf: Path,
@@ -167,13 +246,10 @@ def analyse_prolif(
 
     result = InteractionSet(ligand_name=ligand_name, backend="prolif")
 
-    universe = mda.Universe(str(receptor_pdb))
-    protein = universe.select_atoms("protein")
-    if protein.n_atoms == 0:
-        result.notes.append("no protein atoms found by MDAnalysis")
+    protein_mol, how = _protein_molecule(receptor_pdb, result)
+    if protein_mol is None:
         return result
-
-    protein_mol = prolif.Molecule.from_mda(protein)
+    log.debug("protein perceived via %s", how)
 
     supplier = prolif.sdf_supplier(str(pose_sdf))
     fingerprint = prolif.Fingerprint()

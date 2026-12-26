@@ -944,6 +944,28 @@ class StructureReport:
         return lines
 
 
+def _set_first_available(obj, *attribute_groups: list[tuple[str, float]]) -> bool:
+    """Apply the first group of attributes that ``obj`` actually accepts.
+
+    Each group is a list of ``(name, value)`` pairs that must all be settable
+    together; groups are tried in order and the first fully-settable one wins.
+    Returns ``False`` if no group applied, which lets the caller refuse rather
+    than carry on with a silently mis-parameterised aligner.
+    """
+    for group in attribute_groups:
+        # Probe by writing, never by reading. Reading an aggregate score such
+        # as ``end_gap_score`` raises ValueError when the scores it covers
+        # currently differ, so hasattr() is not a safe test here; assignment
+        # is the only reliable way to ask whether a name is supported.
+        try:
+            for name, value in group:
+                setattr(obj, name, value)
+        except (AttributeError, ValueError):
+            continue
+        return True
+    return False
+
+
 def _align_seqres_to_observed(
     seqres: str,
     observed: str,
@@ -977,8 +999,20 @@ def _align_seqres_to_observed(
     aligner.open_gap_score = -6.0
     aligner.extend_gap_score = -0.2
     # Terminal gaps are free: unobserved tails are the norm.
-    aligner.target_end_gap_score = 0.0
-    aligner.query_end_gap_score = 0.0
+    #
+    # Biopython renamed these. Up to 1.88 the two ends were set separately as
+    # ``target_end_gap_score`` / ``query_end_gap_score``; 1.89 dropped both in
+    # favour of ``end_gap_score``, which covers the same four scores at once.
+    # Setting an unknown attribute on a PairwiseAligner raises AttributeError
+    # rather than being ignored, so probe instead of pinning a version: a
+    # wrong guess here would silently charge for terminal gaps and report a
+    # tail as an internal gap.
+    if not _set_first_available(
+        aligner,
+        [("end_gap_score", 0.0)],
+        [("target_end_gap_score", 0.0), ("query_end_gap_score", 0.0)],
+    ):
+        return None
 
     try:
         alignment = aligner.align(seqres, observed)[0]

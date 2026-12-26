@@ -15,6 +15,7 @@ rule-based tool.
 from __future__ import annotations
 
 import re
+from collections import Counter, defaultdict
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -808,7 +809,138 @@ def _protonate_obabel(
             )
 
     record.n_hydrogens_added = _count_hydrogens(pdb_out)
+    restore_residue_identity(pdb_out, pdb_in, record=record)
     return pdb_out
+
+
+def restore_residue_identity(
+    pdb_out: Path,
+    reference_pdb: Path,
+    *,
+    record: Optional[PreparationRecord] = None,
+) -> int:
+    """Put the reference's chain IDs and residue numbers back, in place.
+
+    Open Babel does not preserve residue identity. On 1M17 it renumbers
+    chain A's residues 672-995 as 1-239 and splits them across chains A, B
+    and C at each chain break, so the protonated copy no longer refers to
+    the same residues as the crystal structure it came from.
+
+    Nothing errors. The receptor is geometrically fine and docks normally.
+    What breaks is every *label* downstream: an interaction at the catalytic
+    Lys721 is reported as Lys50, the residue x ligand matrix cannot be
+    compared with the literature or with a second run, and ``--site-residues``
+    silently selects the wrong pocket. This is the failure mode the toolkit
+    exists to catch -- a plausible table for the wrong calculation -- so the
+    mapping is restored rather than documented as a caveat.
+
+    Heavy-atom coordinates are untouched by protonation, so they are the key:
+    each output residue is matched to the reference residue that most of its
+    heavy atoms came from, and the whole residue -- added hydrogens included
+    -- is relabelled with that identity. Matching by majority vote rather
+    than per atom means a single unmatched atom cannot split one residue
+    across two identities.
+
+    Returns the number of residues relabelled.
+    """
+    pdb_out = Path(pdb_out)
+    reference_pdb = Path(reference_pdb)
+
+    def coordinate_key(line: str) -> tuple[int, int, int]:
+        # Rounded to 1e-3 A, the precision a PDB column carries. Open Babel
+        # round-trips heavy-atom coordinates exactly, so this is a lookup and
+        # not a tolerance search.
+        return (
+            int(round(float(line[30:38]) * 1000)),
+            int(round(float(line[38:46]) * 1000)),
+            int(round(float(line[46:54]) * 1000)),
+        )
+
+    #: coordinate -> (chain, resseq, icode, resname)
+    reference: dict[tuple[int, int, int], tuple[str, str, str, str]] = {}
+    for line in reference_pdb.read_text().splitlines():
+        if line[:6] not in ("ATOM  ", "HETATM"):
+            continue
+        try:
+            reference[coordinate_key(line)] = (
+                line[21:22],
+                line[22:26],
+                line[26:27],
+                line[17:20],
+            )
+        except (ValueError, IndexError):
+            continue
+
+    if not reference:
+        return 0
+
+    lines = pdb_out.read_text().splitlines()
+
+    # Pass 1: vote, per output residue, on which reference residue it is.
+    votes: dict[tuple[str, str, str], Counter] = defaultdict(Counter)
+    for line in lines:
+        if line[:6] not in ("ATOM  ", "HETATM"):
+            continue
+        try:
+            identity = reference.get(coordinate_key(line))
+        except (ValueError, IndexError):
+            continue
+        if identity is not None:
+            votes[(line[21:22], line[22:26], line[26:27])][identity] += 1
+
+    mapping: dict[tuple[str, str, str], tuple[str, str, str, str]] = {}
+    for key, counter in votes.items():
+        winner, _count = counter.most_common(1)[0]
+        mapping[key] = winner
+
+    if not mapping:
+        if record is not None:
+            record.warnings.append(
+                "Could not restore residue numbering after Open Babel "
+                "protonation: no heavy atom coordinates matched the input. "
+                "Residue labels in any interaction output refer to Open "
+                "Babel's own numbering, NOT the crystal structure's."
+            )
+        return 0
+
+    # Pass 2: rewrite identity columns, leaving everything else alone.
+    changed_residues: set[tuple[str, str, str]] = set()
+    rewritten: list[str] = []
+    for line in lines:
+        if line[:6] not in ("ATOM  ", "HETATM"):
+            rewritten.append(line)
+            continue
+        key = (line[21:22], line[22:26], line[26:27])
+        identity = mapping.get(key)
+        if identity is None:
+            rewritten.append(line)
+            continue
+        chain, resseq, icode, resname = identity
+        if key != (chain, resseq, icode):
+            changed_residues.add(key)
+        # Columns 18-20 resName, 22 chainID, 23-26 resSeq, 27 iCode.
+        padded = line.ljust(80)
+        rewritten.append(
+            padded[:17] + resname.rjust(3) + padded[20:21] + chain
+            + resseq.rjust(4) + icode + padded[27:]
+        )
+
+    pdb_out.write_text("\n".join(rewritten) + "\n")
+
+    if changed_residues and record is not None:
+        record.warnings.append(
+            f"restored crystal chain IDs and residue numbers for "
+            f"{len(changed_residues)} residue(s) that Open Babel renumbered"
+        )
+    if changed_residues:
+        log.info(
+            "restored crystal chain/residue numbering for %d residue(s) "
+            "(Open Babel renumbers residues from 1 and reassigns chain IDs "
+            "at chain breaks, which would mislabel every reported contact)",
+            len(changed_residues),
+        )
+
+    return len(changed_residues)
 
 
 # ---------------------------------------------------------------------------
