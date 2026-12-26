@@ -1,0 +1,88 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vinakit"
+version = "0.1.0"
+description = "An AutoDock Vina workflow toolkit and desktop app for structure-based virtual screening"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+keywords = [
+    "docking",
+    "autodock-vina",
+    "virtual-screening",
+    "structural-biology",
+    "cheminformatics",
+]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Programming Language :: Python :: 3",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+
+# Only what the toolkit genuinely cannot run without. Every other backend is
+# optional by design: the pipeline degrades to a documented second choice
+# and says in the report which path it took and what was lost. Pinning them
+# here would turn "this run used Open Babel instead of PDBFixer, and here is
+# what that costs" into an installation failure.
+dependencies = [
+    "rdkit>=2024.3",
+    "biopython>=1.81",
+    "numpy>=1.24",
+    "pandas>=2.0",
+    "pyyaml>=6.0",
+    "meeko>=0.8",
+    "gemmi>=0.6",
+]
+
+[project.optional-dependencies]
+# The desktop application. Separated from the core so that a headless or
+# cluster installation of the CLI does not pull a web server and a GUI
+# toolkit it will never start.
+app = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "python-multipart>=0.0.9",
+    "pywebview>=4.4",
+]
+
+# Interaction fingerprints, protonation-state enumeration and reporting.
+# Strongly recommended: without ProLIF there is no residue-by-ligand
+# contact matrix and no 2D interaction diagram.
+analysis = [
+    "prolif>=2.0",
+    "MDAnalysis>=2.7",
+    "dimorphite-dl>=2.0",
+    "openpyxl>=3.1",
+    "rich>=13.0",
+]
+
+# Everything, for a workstation install.
+all = ["vinakit[app,analysis]"]
+
+dev = [
+    "pytest>=8.0",
+    "pyinstaller>=6.3",
+]
+
+[project.scripts]
+vinakit = "vinakit.cli:main"
+
+[project.gui-scripts]
+# On Windows this entry point is built as a GUI executable, so launching the
+# app from a shortcut does not also open a console window behind it.
+vinakit-app = "vinakit.app.launcher:main"
+
+[tool.setuptools.packages.find]
+include = ["vinakit*"]
+
+[tool.setuptools.package-data]
+# The built interface ships inside the wheel, so `pip install vinakit[app]`
+# gives a working window without requiring Node on the user's machine.
+"vinakit.app" = ["static/**/*"]

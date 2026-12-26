@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from ..logging_setup import get_logger
+from .launcher import PIPELINE_FLAG
 
 log = get_logger("app.jobs")
 
@@ -152,12 +153,18 @@ class JobManager:
         outdir: Optional[Path] = None,
         env: Optional[dict[str, str]] = None,
     ) -> Job:
-        """Start ``python -m vinakit <args>`` in the background."""
+        """Start the vinakit CLI with ``args`` in the background."""
         job_id = uuid.uuid4().hex[:12]
         run_dir = Path(outdir) if outdir else self.workspace / job_id
         run_dir.mkdir(parents=True, exist_ok=True)
 
-        command = [self.python, "-m", "vinakit", *args]
+        # A frozen bundle has no interpreter to spawn: ``sys.executable`` is
+        # the bundle itself, which only understands the app's own arguments.
+        # It re-enters itself as the CLI through the launcher's sentinel flag.
+        if getattr(sys, "frozen", False):
+            command = [self.python, PIPELINE_FLAG, *args]
+        else:
+            command = [self.python, "-m", "vinakit", *args]
         job = Job(
             id=job_id,
             command=command,

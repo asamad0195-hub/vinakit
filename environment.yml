@@ -1,0 +1,70 @@
+# Cross-platform environment for vinakit (macOS, Windows, Linux).
+#
+# This is the recommended install. conda-forge is the only channel that
+# ships the whole stack as binaries for all three platforms: RDKit, Open
+# Babel's Python bindings, and OpenMM (which PDBFixer needs and which has
+# no PyPI wheel at all). Installing the same set with pip means building
+# several C++ projects from source, which is where most failed installs of
+# a docking toolkit come from.
+#
+#     conda env create -f environment.yml
+#     conda activate vinakit
+#     pip install -e ".[app,analysis]"
+#     vinakit doctor
+#
+# mamba is a drop-in replacement and resolves this file in seconds rather
+# than minutes:
+#
+#     mamba env create -f environment.yml
+#
+# AutoDock Vina itself is NOT listed here. The conda-forge package covers
+# macOS and Linux but not Windows, so installing it from this file would
+# work on two platforms and fail on the third with an unhelpful solver
+# error. It is installed separately, per platform, as the README describes;
+# `vinakit doctor` reports whether it was found.
+
+name: vinakit
+
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+
+  # --- core ---------------------------------------------------------------
+  - rdkit>=2024.03
+  - numpy>=1.24
+  - pandas>=2.0
+  - biopython>=1.81
+  - pyyaml>=6.0
+  - gemmi>=0.6
+
+  # --- structure preparation ---------------------------------------------
+  # Open Babel's Python bindings are a conda/Homebrew package, not a pip
+  # one. They provide pH-aware protonation and the symmetry-corrected RMSD
+  # used as an independent cross-check in the redocking gate.
+  - openbabel>=3.1
+
+  # PDBFixer is the best protonation path: it rebuilds missing heavy atoms
+  # and places hydrogens with awareness of the local environment, which
+  # Open Babel does not. It depends on OpenMM, which is conda-only.
+  - openmm>=8.0
+  - pdbfixer>=1.9
+
+  # --- analysis -----------------------------------------------------------
+  - openpyxl>=3.1
+  - rich>=13.0
+
+  # --- the rest comes from pip --------------------------------------------
+  # These resolve cleanly as wheels on every platform, and tracking them in
+  # pyproject.toml keeps one list rather than two that drift apart.
+  - pip>=24.0
+  - pip:
+      - meeko>=0.8
+      - prolif>=2.0
+      - MDAnalysis>=2.7
+      - dimorphite-dl>=2.0
+      - fastapi>=0.110
+      - uvicorn[standard]>=0.27
+      - python-multipart>=0.0.9
+      - pywebview>=4.4

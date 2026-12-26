@@ -1,0 +1,196 @@
+# Installing vinakit
+
+Three ways in, depending on what you want. All of them are open source and
+all work on macOS, Windows and Linux.
+
+| | Use it when | Effort |
+|---|---|---|
+| [Conda](#1-conda-recommended) | You want the app working and will run it from a terminal or a shortcut | One command, a few minutes |
+| [pip](#2-pip) | You already have a working RDKit environment | One command |
+| [A frozen bundle](#3-building-a-standalone-bundle) | You are handing the app to someone with no Python | Build it yourself per platform |
+
+Whichever you choose, finish with:
+
+```bash
+vinakit doctor
+```
+
+That lists every backend, says what each one is used for, and prints the
+install command for anything missing. Nothing in the toolkit is required
+except RDKit, Biopython, NumPy, pandas, PyYAML and Meeko; everything else
+is optional, and the pipeline reports which path it took and what was lost
+by not using a better one.
+
+---
+
+## 1. Conda (recommended)
+
+conda-forge is the only channel that ships the whole stack as binaries for
+all three platforms. In particular **OpenMM has no PyPI wheel at all**, so
+PDBFixer — the best protonation backend, and the only one that rebuilds
+missing heavy atoms — is reachable no other way.
+
+[Miniforge](https://github.com/conda-forge/miniforge) is the smallest way
+to get `conda`, and it defaults to conda-forge already.
+
+```bash
+git clone <your-fork-or-this-repo> vinakit
+cd vinakit
+
+conda env create -f environment.yml      # or: mamba env create -f environment.yml
+conda activate vinakit
+
+pip install -e ".[app,analysis]"
+python packaging/install_vina.py         # AutoDock Vina itself, see below
+vinakit doctor
+```
+
+Then:
+
+```bash
+vinakit app
+```
+
+### Why Vina is installed separately
+
+The conda-forge `autodock-vina` package covers macOS and Linux but not
+Windows, so listing it in `environment.yml` would work on two platforms and
+fail on the third with an opaque solver error. `packaging/install_vina.py`
+takes the official release binary for whichever platform you are on and
+puts it beside your Python, which is where the app looks.
+
+If you would rather use a package manager:
+
+```bash
+conda install -c conda-forge autodock-vina   # macOS, Linux
+brew install autodock-vina                   # macOS
+```
+
+On Windows, either run the script above or download `vina_1.2.5_win.exe`
+from the [AutoDock Vina
+releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases) and put
+it on your `PATH`.
+
+**Apple silicon:** the project publishes one macOS build, for x86_64. It
+runs under Rosetta 2, which macOS offers to install the first time you need
+it. There is no native arm64 release.
+
+---
+
+## 2. pip
+
+If you already have an environment where `import rdkit` works:
+
+```bash
+pip install -e ".[app,analysis]"
+python packaging/install_vina.py
+vinakit doctor
+```
+
+Two things pip cannot give you, both optional:
+
+- **PDBFixer / OpenMM.** Without them, receptor protonation falls back to
+  Open Babel, which applies per-group rules without looking at the local
+  environment: histidine tautomers are not optimised, Asn/Gln amide flips
+  are not corrected, and missing heavy atoms are not rebuilt. For ranking a
+  large library that is usually tolerable. For a careful single-target
+  study it is not, and the run report says so every time it happens.
+- **Open Babel's Python bindings.** `conda install -c conda-forge
+  openbabel`, or `brew install open-babel` and create your virtualenv with
+  `--system-site-packages` so the bindings are visible. On Linux, the
+  `openbabel-wheel` package on PyPI provides prebuilt bindings.
+
+### If `gemmi` fails to build
+
+Meeko ≥ 0.8 and ProLIF both need `gemmi`. On a very new Python its sdist
+pins a `nanobind` version with no matching wheel:
+
+```bash
+pip install cmake ninja "nanobind>=3" scikit-build-core
+pip install --no-build-isolation gemmi
+```
+
+Or sidestep it: `conda install -c conda-forge gemmi`.
+
+---
+
+## 3. Building a standalone bundle
+
+This produces a `vinakit.app` on macOS or a `vinakit` folder with
+`vinakit.exe` on Windows, which runs without Python installed.
+
+**Build it on the platform you are targeting.** PyInstaller does not
+cross-compile; a macOS bundle must be built on macOS, a Windows one on
+Windows.
+
+```bash
+# the interface first, or the window opens on a placeholder page
+cd frontend && npm install && npm run build && cd ..
+
+pip install pyinstaller
+pyinstaller packaging/vinakit.spec
+```
+
+Output lands in `dist/`.
+
+Be aware of what a frozen scientific stack costs: RDKit, MDAnalysis and
+ProLIF all resolve submodules and data files by name at runtime, which
+static analysis cannot see. The spec collects them explicitly and each
+entry is there because a build broke without it, but a version bump can
+add another. **If a bundle misbehaves, the conda install is the supported
+path.** The bundle is a convenience for distribution, not the reference
+installation.
+
+The bundle does not include Vina, which is a separate executable under its
+own licence. Install it alongside as above.
+
+### Code signing
+
+Unsigned bundles are quarantined. On macOS the first launch needs a
+right-click → Open, or:
+
+```bash
+xattr -dr com.apple.quarantine dist/vinakit.app
+```
+
+On Windows, SmartScreen shows "more info → run anyway". Signing with a real
+certificate is the only way to remove either prompt, and that is yours to
+obtain.
+
+---
+
+## Running without a window
+
+The app is a local HTTP server plus a native webview. If pywebview will not
+install, or you are working on a remote machine:
+
+```bash
+vinakit app --browser        # open in your default browser instead
+vinakit app --server-only    # just the API, on http://127.0.0.1:8731
+```
+
+The server binds to the loopback interface. `--host` can change that, but
+anyone who can reach that address can start runs and read every file in the
+workspace, and the app logs a warning when you use it.
+
+## Where runs are stored
+
+`~/vinakit-runs` by default. Change it with `vinakit app --workspace
+<path>` or by setting `VINAKIT_WORKSPACE`.
+
+Each run is a self-contained directory: every intermediate structure, the
+full log with its DECISION lines, the ranked table, the resolved
+configuration, and the report. Nothing the app shows lives only in the
+app — closing the window loses nothing, and a run can be reopened later or
+inspected with any other tool.
+
+## Development
+
+The interface rebuilds on save if you run Vite alongside the API:
+
+```bash
+vinakit app --server-only           # terminal 1
+cd frontend && npm run dev          # terminal 2, serves http://localhost:5173
+```
+
+Vite proxies `/api` to the Python process, so both sit on one origin.

@@ -1,13 +1,64 @@
 # vinakit
 
-A command-line toolkit for AutoDock Vina virtual screening: receptor
-preparation, binding-site detection, ligand preparation, docking, and
-interaction analysis — with a cross-validation layer whose job is to catch
-the ways a docking run goes wrong *without* crashing.
+A desktop app and command-line toolkit for AutoDock Vina virtual screening:
+receptor preparation, binding-site detection, ligand preparation, docking,
+pose inspection in 3D and 2D, and compound profiling — with a
+cross-validation layer whose job is to catch the ways a docking run goes
+wrong *without* crashing.
 
 ```
 receptor prep  →  grid box  →  ligand prep  →  dock  →  analyse
 ```
+
+Everything is open source and runs on macOS, Windows and Linux.
+
+---
+
+## The app
+
+```bash
+vinakit app
+```
+
+A native window over the same pipeline. It does not reimplement any of the
+science: it starts the CLI as a subprocess and reads what the run writes to
+disk, so the run directory stays the record and anything the app shows can
+be reproduced from a terminal.
+
+- **Set up a run.** A PDB identifier or your own structure, a library typed
+  in or loaded from `.smi`/`.sdf`, and the few settings that change the
+  result.
+- **Watch it work.** Every automatic choice the pipeline makes is lifted
+  out of the log as it happens, alongside the validation checks and live
+  docking progress. A run can be stopped mid-dock.
+- **Inspect the pocket in 3D.** Receptor, any combination of binding modes,
+  the co-crystal ligand for comparison, and the search box — drawn because
+  a pose touching a box face may be a truncation rather than a preference,
+  and that is invisible without it.
+- **Compare with the crystal pose.** Sampling and scoring are reported
+  apart: whether the search can reach the experimental pose at all, and
+  whether the scoring function ranks it first. A screen depends on the
+  second.
+- **Read the contacts in 2D.** A schematic interaction diagram per pose,
+  exportable as SVG, carrying a caption that says what the layout does and
+  does not mean.
+- **Sort and filter the screen.** The ranked table flags how many compounds
+  Vina cannot separate, instead of implying an order it cannot support.
+- **Profile the compounds.** Descriptors, published drug-likeness rules and
+  structural alerts, each labelled as what it is.
+
+Install: [`docs/INSTALL.md`](docs/INSTALL.md). The short version is
+`conda env create -f environment.yml`, then
+`pip install -e ".[app,analysis]"`, then `python packaging/install_vina.py`.
+
+### What the app does not change
+
+It runs the pipeline **non-interactively**. The CLI asks when a choice would
+change the science; in the app those choices are taken at their documented
+defaults and surfaced as decisions you can read back. Site selection is the
+exception and still refuses: with no bound ligand, no SITE record and no
+site given, the run stops rather than quietly docking against the whole
+protein.
 
 ---
 
@@ -36,41 +87,37 @@ cannot ask, it refuses rather than guessing.**
 
 ## Installation
 
-The toolkit deliberately tolerates being spread across more than one Python
-interpreter, because MODELLER and RDKit frequently cannot coexist.
+Full instructions, including the standalone bundle, are in
+[`docs/INSTALL.md`](docs/INSTALL.md). The recommended path:
 
 ```bash
-python3 -m venv --system-site-packages .venv
-.venv/bin/python -m pip install -r requirements.txt
+conda env create -f environment.yml     # or: mamba env create -f environment.yml
+conda activate vinakit
+
+pip install -e ".[app,analysis]"
+python packaging/install_vina.py        # the AutoDock Vina binary
+vinakit doctor
 ```
 
-`--system-site-packages` matters: Open Babel's Python bindings are installed
-by Homebrew rather than pip, and PLIP needs them.
+conda-forge is recommended over pip because **OpenMM has no PyPI wheel**,
+and without it PDBFixer is unreachable — the only protonation backend that
+rebuilds missing heavy atoms and places hydrogens with any awareness of the
+local environment. Open Babel's Python bindings are likewise a conda or
+Homebrew package rather than a pip one.
 
-### Non-pip dependencies
+Vina is installed separately because the conda-forge package covers macOS
+and Linux but not Windows; `packaging/install_vina.py` fetches the official
+release binary for whichever platform you are on. On Apple silicon it runs
+under Rosetta 2 — there is no native arm64 release.
 
-```bash
-brew install autodock-vina open-babel
-```
-
-MODELLER needs a free academic licence key from
-<https://salilab.org/modeller/>. **You do not need it in the same
-environment as RDKit** — see below.
-
-### If `gemmi` fails to build (Python 3.13+)
-
-Meeko ≥0.8 and ProLIF both need `gemmi`, whose sdist pins
-`nanobind==2.4.0`, which has no wheel for newer Pythons:
-
-```bash
-.venv/bin/python -m pip install cmake ninja "nanobind>=3" scikit-build-core
-.venv/bin/python -m pip install --no-build-isolation gemmi
-```
+MODELLER, used only for rebuilding short missing loops, needs a free
+academic licence key from <https://salilab.org/modeller/>. **It does not
+need to live in the same environment as RDKit** — see the bridge below.
 
 ### Check what you have
 
 ```bash
-.venv/bin/python -m vinakit doctor
+vinakit doctor
 ```
 
 This prints every backend, what it is used for, install instructions for
@@ -187,6 +234,7 @@ more important finding, since a screen depends entirely on ranking.
 | `prep-ligands` | 2D SDF/SMILES → 3D → PDBQT |
 | `dock` | Dock a prepared library against a prepared receptor |
 | `screen` | The whole pipeline |
+| `app` | Open the desktop application |
 
 ---
 
