@@ -130,15 +130,32 @@ def choose_backend(preference: str = "auto") -> str:
 # Output parsing
 # ---------------------------------------------------------------------------
 
+#: One numeric field of Vina's result table.
+#:
+#: The decimal point is optional, and that is the whole point of writing
+#: this out rather than inlining ``-?\d+\.\d+``. Vina 1.2.5 prints the
+#: reference row's two RMSD columns as a bare ``0``, not ``0.000``:
+#:
+#:        1       -5.923          0          0
+#:        2       -5.605      2.857      4.634
+#:
+#: A pattern that insists on a decimal point therefore fails to match mode
+#: 1 and silently matches every other row, so the best pose vanishes from
+#: the table and mode 2 is reported as the best affinity. That shifts every
+#: score by the gap between the first two modes and can reorder a whole
+#: screen. Trailing columns are also sometimes printed to fewer than three
+#: decimals (``4.34``), which the old pattern happened to accept.
+_NUMBER = r"-?\d+(?:\.\d+)?"
+
 #: Vina's result table rows look like:
 #:    1       -9.123          0.000      0.000
 _TABLE_ROW = re.compile(
-    r"^\s*(\d+)\s+(-?\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s*$"
+    rf"^\s*(\d+)\s+({_NUMBER})\s+({_NUMBER})\s+({_NUMBER})\s*$"
 )
 
 #: In the output PDBQT, each model carries its score in a REMARK.
 _RESULT_REMARK = re.compile(
-    r"REMARK\s+VINA\s+RESULT:\s*(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)"
+    rf"REMARK\s+VINA\s+RESULT:\s*({_NUMBER})\s+({_NUMBER})\s+({_NUMBER})"
 )
 
 
@@ -306,8 +323,36 @@ def dock_one(
             )
 
         poses = parse_vina_stdout(result.output)
-        if not poses and result.out_pdbqt and result.out_pdbqt.exists():
-            poses = parse_out_pdbqt(result.out_pdbqt)
+
+        # Cross-check the console table against the poses actually written.
+        #
+        # The two sources have to agree: the table is what the ranking is
+        # built from, the PDBQT is where the coordinates come from. A
+        # console-format change that makes one row unmatchable leaves the
+        # stdout parse non-empty, so a plain "fall back when empty" test
+        # does not notice, and the run reports the second-best pose as the
+        # best -- which is exactly how this was found. When the file holds
+        # more modes than the table, the file wins, because every pose in it
+        # carries its own score and nothing has to be inferred.
+        from_file: list[Pose] = []
+        if result.out_pdbqt and result.out_pdbqt.exists():
+            try:
+                from_file = parse_out_pdbqt(result.out_pdbqt)
+            except Exception as exc:  # unreadable output is reported below
+                log.debug("could not re-read %s: %s", result.out_pdbqt, exc)
+
+        if len(from_file) > len(poses):
+            if poses:
+                log.warning(
+                    "%s: Vina's console table listed %d mode(s) but %s holds "
+                    "%d; using the file. This usually means Vina's output "
+                    "format changed -- please report it.",
+                    ligand_name,
+                    len(poses),
+                    result.out_pdbqt.name if result.out_pdbqt else "the output",
+                    len(from_file),
+                )
+            poses = from_file
 
         if not poses:
             result.ok = False

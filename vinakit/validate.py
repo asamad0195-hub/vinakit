@@ -168,40 +168,87 @@ def rmsd_rdkit(
         return None
 
 
+#: obrms prints ``RMSD <reference title>:<test title> <value>``, and the
+#: titles are usually file paths, which contain both colons' worth of
+#: punctuation and digits. Anchoring on the end of the line is the only
+#: reliable way to find the number: a pattern such as ``RMSD\s*:\s*(...)``
+#: expects the colon immediately after the word and matches nothing that
+#: Open Babel 3.1 actually prints.
+_OBRMS_VALUE = re.compile(r"^RMSD\b.*?\s(-?[0-9.]+(?:[eE][+-]?\d+)?|inf|nan)\s*$")
+
+
+def _parse_obrms(text: str) -> Optional[float]:
+    """Read the RMSD out of obrms' output, rejecting non-finite answers.
+
+    ``inf`` is obrms' way of saying it could not map the two molecules onto
+    each other, and ``nan`` means the arithmetic failed. Neither is a
+    measurement, so neither is returned as one.
+    """
+    for line in text.splitlines():
+        match = _OBRMS_VALUE.match(line.strip())
+        if not match:
+            continue
+        try:
+            value = float(match.group(1))
+        except ValueError:
+            continue
+        if math.isfinite(value):
+            return value
+    return None
+
+
 def rmsd_obrms(probe_file: Path, reference_file: Path) -> Optional[float]:
     """Symmetry-aware RMSD via Open Babel's obrms, as an independent check.
 
     Called with **no flags**: verified on this machine to report in-place
     RMSD. ``-m``/``--minimize`` superimposes and must never be passed here.
-    Open Babel 3.2.1 has no ``--nofit`` option; the default is already
+    Open Babel 3.1 has no ``--nofit`` option; the default is already
     fit-free.
+
+    Both argument orders are tried. ``obrms reference test`` is the
+    documented order, but obrms matches the two molecules by graph
+    isomorphism, and that match can fail in one direction and succeed in
+    the other when the two files state their chemistry differently -- which
+    is the normal case here, because a docked pose arrives as a PDBQT with
+    AutoDock atom types and the crystal reference as an SDF with explicit
+    bond orders. When the documented order reports ``inf``, swapping the
+    files often produces the number, and RMSD is symmetric, so the answer
+    is the same measurement either way.
     """
     binary = shutil.which("obrms")
     if not binary:
         return None
 
-    try:
-        proc = subprocess.run(
-            [binary, str(reference_file), str(probe_file)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    orders = (
+        (reference_file, probe_file),  # documented
+        (probe_file, reference_file),  # same measurement, other perception
+    )
+    for first, second in orders:
+        try:
+            proc = subprocess.run(
+                [binary, str(first), str(second)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
 
-    if proc.returncode != 0:
-        log.debug("obrms failed: %s", proc.stderr.strip()[:200])
-        return None
+        if proc.returncode != 0:
+            log.debug("obrms failed: %s", proc.stderr.strip()[:200])
+            continue
 
-    match = re.search(r"RMSD\s*[:=]\s*([0-9.eE+-]+)", proc.stdout)
-    if not match:
-        return None
-    try:
-        return float(match.group(1))
-    except ValueError:
-        return None
+        value = _parse_obrms(proc.stdout)
+        if value is not None:
+            return value
+
+    log.debug(
+        "obrms could not match %s against %s in either order",
+        probe_file.name,
+        reference_file.name,
+    )
+    return None
 
 
 def mol_from_pdbqt(path: Path, template_smiles: Optional[str] = None):

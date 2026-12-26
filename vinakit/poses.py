@@ -270,11 +270,49 @@ def analyse_ligand(
                         record.recovers_crystal_pose = (
                             record.rmsd_from_crystal <= RECOVERY_RMSD
                         )
+                    # An independent second opinion on the same number,
+                    # from a different implementation of symmetry
+                    # correction. RDKit's CalcRMS and Open Babel's obrms
+                    # agree closely when both read the molecules the same
+                    # way, so a disagreement is a signal that one of them
+                    # has mis-perceived a bond order or a symmetry class.
+                    # Silence here would be worse than a missing number: it
+                    # is reported as None when obrms cannot be run, and the
+                    # verdict is drawn from the RDKit value either way.
+                    if crystal_sdf is not None:
+                        record.rmsd_from_crystal_obrms = validate.rmsd_obrms(
+                            pose_file, Path(crystal_sdf)
+                        )
+                        _note_rmsd_disagreement(result, record)
 
         result.modes.append(record)
 
     _annotate_degeneracy(result)
     return result
+
+
+#: How far the two RMSD implementations may differ before it is worth
+#: saying so. Rounding and hydrogen handling account for a few hundredths of
+#: an Angstrom; anything near a tenth means they are not measuring the same
+#: thing.
+RMSD_AGREEMENT_TOLERANCE = 0.1
+
+
+def _note_rmsd_disagreement(result: "LigandPoses", record: "ModeRecord") -> None:
+    """Record it when RDKit and obrms do not agree on a pose's RMSD."""
+    a = record.rmsd_from_crystal
+    b = record.rmsd_from_crystal_obrms
+    if a is None or b is None:
+        return
+    if abs(a - b) <= RMSD_AGREEMENT_TOLERANCE:
+        return
+    result.notes.append(
+        f"mode {record.mode}: RDKit reports {a:.2f} A from the crystal pose "
+        f"and Open Babel reports {b:.2f} A. The two use different symmetry "
+        "perception, so a gap this size usually means one of them read a "
+        "bond order or a symmetry class differently. Treat the number as "
+        "uncertain to within that gap."
+    )
 
 
 def _load_reference(path: Path):
