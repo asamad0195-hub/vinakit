@@ -48,8 +48,8 @@ be reproduced from a terminal.
   structural alerts, each labelled as what it is.
 
 Install: [`docs/INSTALL.md`](docs/INSTALL.md). The short version is
-`conda env create -f environment.yml`, then
-`pip install -e ".[app,analysis]"`, then `python packaging/install_vina.py`.
+`conda env create -f environment.yml`, `conda activate vinakit`, then the
+Vina package for your platform, then `pip install -e ".[app,analysis]"`.
 
 ### What the app does not change
 
@@ -94,10 +94,27 @@ Full instructions, including the standalone bundle, are in
 conda env create -f environment.yml     # or: mamba env create -f environment.yml
 conda activate vinakit
 
+which python pip                        # must be inside .../envs/vinakit/bin
+
+conda install -c conda-forge vina       # macOS and Linux
+python packaging/install_vina.py        # Windows instead of the line above
+
 pip install -e ".[app,analysis]"
-python packaging/install_vina.py        # the AutoDock Vina binary
-vinakit doctor
+python -m vinakit doctor
 ```
+
+Three details in that order are deliberate, and each one cost somebody an
+afternoon. **Check `which python` before installing anything:** if
+`conda activate` failed -- it does, on a fresh conda not yet wired into
+your shell, with a single line that is easy to miss -- then every command
+after it installs into whatever interpreter your `PATH` points at, and you
+end up with a second silent copy rather than an error. **conda before
+pip:** conda does not track pip-installed packages and a later solve can
+overwrite them. **`python -m vinakit` rather than `vinakit`** for the first
+check: the console script is a file on `PATH` and can be shadowed, while
+`python -m` cannot report an environment other than the one you are in.
+`doctor` opens by naming its interpreter and machine so you can see at a
+glance which one answered.
 
 conda-forge is recommended over pip because **OpenMM has no PyPI wheel**,
 and without it PDBFixer is unreachable — the only protonation backend that

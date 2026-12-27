@@ -39,16 +39,78 @@ cd vinakit
 
 conda env create -f environment.yml      # or: mamba env create -f environment.yml
 conda activate vinakit
-
-pip install -e ".[app,analysis]"
-vinakit doctor
 ```
 
-Then install AutoDock Vina for your platform — one line, see below:
+### Check the environment is actually active, before installing anything
+
+```bash
+which python pip
+python -V
+```
+
+Both paths must be inside `.../envs/vinakit/bin/`, and the version must
+match the `python` pin in `environment.yml`. **If they are not, stop.**
+
+This is worth a step of its own because the failure is quiet and
+expensive. `conda activate` fails outright on a fresh conda that has not
+been wired into your shell:
+
+```
+CondaError: Run 'conda init' before 'conda activate'
+```
+
+One line, easy to miss in a terminal that has just scrolled a few hundred
+lines of solver output -- and every command after it then runs against
+whatever `python` and `pip` your `PATH` happens to point at. The result is
+not an error. It is a second, silent installation in another interpreter,
+which will later report missing dependencies that are in fact installed,
+or mix one Python's libraries with another's binaries and claim everything
+is fine. Fix it with `conda init zsh` (or `bash`), open a new terminal, and
+activate again.
+
+### Then install the rest, conda first
 
 ```bash
 conda install -c conda-forge vina        # macOS and Linux
 python packaging/install_vina.py         # Windows
+
+pip install -e ".[app,analysis]"
+```
+
+Conda before pip, deliberately. conda does not track pip-installed
+packages, so a conda solve that runs afterwards can overwrite or orphan
+them, and the damage shows up later as an import error rather than at
+install time. Doing all the conda work first costs nothing and removes the
+possibility.
+
+On macOS and Linux the conda package supplies both the `vina` executable
+and the Python bindings, and it is built natively for `osx-arm64`; it may
+downgrade RDKit a version or two to match its Boost, which is harmless.
+
+### Then verify
+
+```bash
+python -m vinakit doctor
+```
+
+Use `python -m vinakit`, not the bare `vinakit` command, for this first
+check. The console script is just a file on `PATH` and can be shadowed by
+another install; `python -m` runs through the interpreter you are standing
+in and therefore cannot report a different environment than the one you
+are in. Its first lines name the interpreter and the machine, which is
+exactly what you want to confirm:
+
+```
+vinakit 0.1.0
+python  3.12.16  (/path/to/envs/vinakit/bin/python)
+machine Darwin arm64, native arm64 Python
+```
+
+Once that is right, check the bare command agrees:
+
+```bash
+hash -r          # clear the shell's cached command locations
+which -a vinakit # should list exactly one path, inside the env
 ```
 
 Then:
@@ -119,9 +181,9 @@ So on a Snapdragon or other ARM64 Windows machine:
 # install the amd64 build of Python from python.org, then
 conda env create -f environment.yml
 conda activate vinakit
-pip install -e ".[app,analysis]"
 python packaging/install_vina.py
-vinakit doctor
+pip install -e ".[app,analysis]"
+python -m vinakit doctor
 ```
 
 Vina's published Windows binary is x86-64 (PE machine `0x8664`) and there
