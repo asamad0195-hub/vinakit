@@ -21,7 +21,12 @@ export default function StructurePicker({ value, onChange }) {
   async function fetchStructure() {
     const id = pdbId.trim()
     if (!id) return
-    setBusy('Fetching from the PDB…')
+    // A PDB ID starts with a digit; a UniProt accession never does. Say
+    // which database is being asked, so a slow AlphaFold fetch does not
+    // look like a slow PDB one.
+    setBusy(
+      /^[0-9]/.test(id) ? 'Fetching from the PDB…' : 'Fetching from AlphaFold…',
+    )
     setError('')
     try {
       const info = await api.fetchStructure(id)
@@ -69,12 +74,12 @@ export default function StructurePicker({ value, onChange }) {
     <div className="space-y-3">
       <Field
         label="Receptor"
-        hint="Fetch an entry from the PDB and look at it first, or upload a structure of your own."
+        hint="A PDB ID fetches the experimental structure; a UniProt accession fetches the AlphaFold prediction. Or upload your own."
       >
         <div className="flex gap-2">
           <Input
             value={pdbId}
-            placeholder="e.g. 1M17"
+            placeholder="e.g. 1M17 or P00533"
             onChange={(e) => setPdbId(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && fetchStructure()}
             className="font-mono uppercase"
@@ -132,6 +137,58 @@ function defaultSite(info) {
   return { mode: 'residues', residues: '' }
 }
 
+// AlphaFold models arrive with no ligand, so the site question is open and
+// a chunk of the chain is usually disordered. Both facts change what the
+// user should do next, so they belong here, beside the choice.
+function PredictedNotice({ predicted }) {
+  const bands = [
+    ['very high', predicted.fraction_very_high, 'bg-emerald-500'],
+    ['confident', predicted.fraction_confident, 'bg-sky-500'],
+    ['low', predicted.fraction_low, 'bg-amber-500'],
+    ['very low', predicted.fraction_very_low, 'bg-rose-500'],
+  ]
+  return (
+    <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-3">
+      <div className="flex items-baseline gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-amber-900">
+          Predicted model
+        </span>
+        <span className="tnum text-xs text-amber-900">
+          AlphaFold v{predicted.version} · mean pLDDT {predicted.mean_plddt}
+        </span>
+      </div>
+
+      <div className="mt-2 flex h-2 overflow-hidden rounded-full">
+        {bands.map(([name, fraction, colour]) =>
+          fraction > 0 ? (
+            <div
+              key={name}
+              className={colour}
+              style={{ width: `${fraction * 100}%` }}
+              title={`${name}: ${Math.round(fraction * 100)}%`}
+            />
+          ) : null,
+        )}
+      </div>
+      <div className="mt-1 flex flex-wrap gap-x-3 text-[11px] text-amber-900">
+        {bands.map(([name, fraction]) =>
+          fraction > 0 ? (
+            <span key={name}>
+              {Math.round(fraction * 100)}% {name}
+            </span>
+          ) : null,
+        )}
+      </div>
+
+      {(predicted.notes || []).map((note) => (
+        <p key={note} className="mt-2 text-xs leading-relaxed text-amber-900">
+          {note}
+        </p>
+      ))}
+    </div>
+  )
+}
+
 function Summary({ info }) {
   return (
     <div className="rounded-xl border border-line bg-surface-2 p-3">
@@ -152,6 +209,8 @@ function Summary({ info }) {
           {info.title.toLowerCase()}
         </p>
       )}
+
+      {info.predicted && <PredictedNotice predicted={info.predicted} />}
 
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2">
         <span>

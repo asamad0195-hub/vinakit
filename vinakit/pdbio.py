@@ -770,10 +770,24 @@ def load_structure(
         text, cached = fetch_pdb(pdb_id, cache_dir=cache_dir)
         return parse_pdb(text, path=cached, pdb_id=pdb_id)
 
+    # A UniProt accession means the AlphaFold database. The two
+    # namespaces cannot collide -- a PDB ID is four characters starting
+    # with a digit, which no accession is -- so this needs no flag and
+    # cannot silently shadow an experimental entry. Imported here rather
+    # than at module scope: alphafold reads structures this module
+    # produces, and a top-level import would close the circle.
+    from . import alphafold as _alphafold  # noqa: PLC0415
+
+    if _alphafold.looks_like_alphafold(text_source):
+        model = _alphafold.fetch_alphafold(text_source, cache_dir=cache_dir)
+        return parse_pdb(model.path.read_text(), path=model.path)
+
     raise FileNotFoundError(
-        f"{source!r} is neither an existing file nor a valid PDB ID.\n"
-        "  Give a path to a .pdb file, or a four-character accession "
-        "such as 4KEY."
+        f"{source!r} is neither an existing file, a PDB ID, nor a UniProt "
+        "accession.\n"
+        "  Give a path to a .pdb file, a four-character PDB accession such "
+        "as 4KEY, or a UniProt accession such as P00533 for the AlphaFold "
+        "prediction."
     )
 
 

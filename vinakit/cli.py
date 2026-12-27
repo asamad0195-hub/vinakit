@@ -351,6 +351,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="where downloaded structures and UniProt entries are kept",
     )
 
+    # fetch
+    fetch_parser = subparsers.add_parser(
+        "fetch",
+        help="download a structure from AlphaFold or compounds from PubChem",
+        description=(
+            "Download inputs without docking anything.\n\n"
+            "A UniProt accession fetches that entry's AlphaFold model; the "
+            "version is resolved through AlphaFold's API rather than "
+            "guessed, so this keeps working when the database is rebuilt. "
+            "Compound names, CIDs or InChIKeys are looked up in PubChem."
+        ),
+    )
+    fetch_parser.add_argument(
+        "queries", nargs="+", metavar="QUERY",
+        help="UniProt accession (P00533), or compound name, cid:2244 or "
+             "InChIKey",
+    )
+    fetch_parser.add_argument(
+        "-o", "--out", type=Path, default=None,
+        help="where to write the result (default: the current directory)",
+    )
+    fetch_parser.add_argument(
+        "--smiles", action="store_true",
+        help="write compounds as a SMILES library rather than SDF",
+    )
+    fetch_parser.add_argument(
+        "--no-3d", action="store_true",
+        help="do not ask PubChem for a 3D conformer; ligands are re-embedded "
+             "before docking either way",
+    )
+    fetch_parser.add_argument(
+        "--cache-dir", type=Path, default=None,
+        help="where downloaded files are kept",
+    )
+
     # convert
     convert_parser = subparsers.add_parser(
         "convert",
@@ -881,6 +916,79 @@ def cmd_figures(args) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def cmd_fetch(args) -> int:
+    """Download structures from AlphaFold and compounds from PubChem.
+
+    Exits 0 when everything asked for arrived, 1 when some of it did and
+    some did not, and 2 when none of it did. The middle case is the one
+    that matters: a library of five hundred names will contain a few
+    PubChem cannot resolve, and reporting that as total failure would
+    throw away the other four hundred and ninety-five.
+    """
+    from . import alphafold as _alphafold
+    from . import pubchem as _pubchem
+
+    out = Path(args.out) if args.out else Path.cwd()
+    cache = Path(args.cache_dir) if args.cache_dir else None
+
+    structures = [q for q in args.queries if _alphafold.looks_like_alphafold(q)]
+    compounds = [q for q in args.queries if q not in structures]
+
+    wrote: list[Path] = []
+    failed = 0
+
+    for query in structures:
+        try:
+            model = _alphafold.fetch_alphafold(query, cache_dir=cache)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            print(f"{query}: {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        destination = (
+            out if out.suffix == ".pdb" else out / f"{model.entry_id}.pdb"
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(model.path.read_text())
+        wrote.append(destination)
+        for line in model.summary_lines():
+            print(line)
+        for note in model.notes:
+            print(f"  note: {note}")
+        print(f"  written: {destination}")
+
+    if compounds:
+        found, problems = _pubchem.fetch_many(
+            compounds, with_sdf=not args.smiles, prefer_3d=not args.no_3d
+        )
+        for compound in found:
+            print(
+                f"{compound.query}: {compound.label} "
+                f"(CID {compound.cid}, {compound.formula}, "
+                f"MW {compound.molecular_weight:g})"
+            )
+            for note in compound.notes:
+                print(f"  note: {note}")
+        if found:
+            suffix = ".smi" if args.smiles else ".sdf"
+            destination = (
+                out
+                if out.suffix in {".smi", ".sdf"}
+                else out / f"pubchem-library{suffix}"
+            )
+            _pubchem.write_library(
+                found, destination, as_sdf=not args.smiles
+            )
+            wrote.append(destination)
+            print(f"  written: {destination} ({len(found)} compound(s))")
+        for problem in problems:
+            print(f"{problem.query}: {problem.reason}", file=sys.stderr)
+            failed += 1
+
+    if failed and not wrote:
+        return 2
+    return 1 if failed else 0
+
+
 def cmd_variants(args) -> int:
     """Compare a structure's chains against their reference sequences.
 
@@ -940,6 +1048,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "fetch":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_fetch(args)
     if args.command == "convert":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_convert(args)

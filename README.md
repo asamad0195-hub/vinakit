@@ -68,6 +68,55 @@ Install: [`docs/INSTALL.md`](docs/INSTALL.md). The short version is
 `conda env create -f environment.yml`, `conda activate vinakit`, then the
 Vina package for your platform, then `pip install -e ".[app,analysis]"`.
 
+### Where inputs come from
+
+A receptor can be a local file, a **PDB ID** (`1M17`) or a **UniProt
+accession** (`P00533`), which fetches that entry's AlphaFold prediction.
+No flag distinguishes them: a PDB ID is four characters starting with a
+digit and no accession has that shape, so the two namespaces cannot
+collide. The AlphaFold version is resolved through the database's API
+rather than built into a URL — `model_v4` and `model_v5` are both 404
+today and only `v6` exists, so a hardcoded version is a link that works
+until it silently does not.
+
+A predicted model is handled as a prediction, not as a structure that
+happens to be free:
+
+- **It has no binding site.** No ligand, no waters, no SITE records, no
+  header. Every automatic route to a pocket reads one of those, so the
+  run names site residues or docks blind, and says so up front rather
+  than failing after receptor preparation.
+- **Its confidence is scored where the docking happens.** pLDDT lives in
+  the B-factor column, and a chain mean hides the thing that matters: a
+  well-folded domain averaged with a disordered tail looks fine. So the
+  box's own residues are scored separately. Docking into AlphaFold EGFR
+  reports `mean pLDDT 77.1 over 10 site residues; 3 below 70, worst
+  A:858 at 51.2` — and that qualifies a score of −8.23 which otherwise
+  looks better than the −7.39 from the crystal.
+
+Compounds can come from **PubChem** by name, CID or InChIKey. The useful
+part is turning a name into the right structure; the 3D conformers matter
+less than they look, since every ligand is re-embedded before docking
+anyway, so a 2D record is the same information minus a conformer that was
+going to be replaced. Requests are paced under PubChem's published limits
+and a busy signal is retried and then reported as a rate limit — not as a
+missing compound, which would send you hunting for a typo in a name that
+was correct.
+
+```bash
+vinakit fetch P00533 -o receptors/          # AlphaFold model
+vinakit fetch aspirin ibuprofen -o lib.sdf  # PubChem compounds
+vinakit screen P00533 --ligands lib.sdf --site-residue A:790 -o run
+```
+
+**Blind docking** (`--blind`, or "Whole protein" in the app) searches the
+entire structure. It is offered because a predicted model often leaves no
+alternative, not because it is a good idea: the box runs to six figures
+of cubic ångströms, sampling density at fixed exhaustiveness falls with
+volume, and discrimination goes with it. The run says so, recommends an
+exhaustiveness, and asks you to treat the output as a shortlist of
+regions to re-dock in a focused box rather than as affinities.
+
 ### What the app does not change
 
 It runs the pipeline **non-interactively**. The CLI asks when a choice would

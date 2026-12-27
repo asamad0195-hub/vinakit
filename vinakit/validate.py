@@ -430,15 +430,35 @@ def check_box(
     library_min_edge: Optional[float] = None,
 ) -> None:
     """Checks on the grid box."""
+    # A blind box is over the cap by construction -- that is what blind
+    # docking is. Failing the run every single time would make the failure
+    # carry no information, and a check that always cries wolf teaches
+    # people to skim past the ones that matter. So when the whole protein
+    # was asked for deliberately, this is reported as a warning: the
+    # number and the consequence are stated in full, but the run is not
+    # marked failed for doing what it was told. Any other box over the cap
+    # still fails, because there the volume is an accident.
+    blind = box.source == "blind"
     if box.volume > defaults.BOX_VOLUME_MAX:
         report.add(
             "box-volume",
-            FAIL,
+            WARN if blind else FAIL,
             f"search volume {box.volume:.0f} A^3 exceeds the "
-            f"{defaults.BOX_VOLUME_MAX:.0f} A^3 cap",
-            remedy="Sampling density at a fixed exhaustiveness falls as the "
-            "volume grows, so scores stop being reproducible and stop being "
-            "comparable between ligands. Shrink the box or split the site.",
+            f"{defaults.BOX_VOLUME_MAX:.0f} A^3 cap"
+            + (" (expected for blind docking)" if blind else ""),
+            remedy=(
+                "Sampling density at a fixed exhaustiveness falls as the "
+                "volume grows, so scores stop being reproducible and stop "
+                "being comparable between ligands. "
+                + (
+                    f"Use exhaustiveness >= {box.recommended_exhaustiveness}, "
+                    "repeat with different seeds, and treat the result as a "
+                    "shortlist of regions to re-dock in a focused box -- not "
+                    "as affinities."
+                    if blind
+                    else "Shrink the box or split the site."
+                )
+            ),
             value=box.volume,
         )
     elif box.volume > defaults.BOX_VOLUME_PREFERRED:

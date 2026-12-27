@@ -520,6 +520,74 @@ def _check_variants(
     return results
 
 
+def _check_predicted_confidence(config, structure, box, validation) -> None:
+    """Score an AlphaFold model's confidence over the binding site.
+
+    Silent for experimental structures: a crystal's B-factor column holds
+    atomic displacement, not pLDDT, and reading one as the other would
+    invent a confidence score out of thermal motion. The receptor is
+    therefore checked for being an AlphaFold source first, and nothing is
+    said at all when it is not.
+    """
+    from . import alphafold as _alphafold
+
+    source = str(getattr(config, "receptor", "") or "")
+    if not _alphafold.looks_like_alphafold(source):
+        return
+
+    labels = list(getattr(box, "site_residues", []) or [])
+    if not labels:
+        validation.add(
+            "predicted-site-confidence",
+            validate.SKIP,
+            "no site residues were recorded, so per-residue pLDDT could "
+            "not be scored",
+            remedy="Name the site residues to have their confidence "
+            "checked.",
+        )
+        return
+
+    confidence = _alphafold.site_confidence(structure, labels)
+    if not confidence.residues:
+        validation.add(
+            "predicted-site-confidence",
+            validate.SKIP,
+            "none of the site residues could be matched in the model",
+        )
+        return
+
+    message = confidence.message()
+    if confidence.mean_plddt < _alphafold.PLDDT_USABLE:
+        validation.add(
+            "predicted-site-confidence",
+            validate.FAIL,
+            message,
+            remedy="Below pLDDT 70 the backbone placement is unreliable "
+            "and side-chain rotamers more so, which is most of what "
+            "docking scores. Use an experimental structure for this site, "
+            "or treat any result as a hypothesis about which region "
+            "binds, not about how.",
+            value=confidence.mean_plddt,
+        )
+    elif confidence.n_below_usable:
+        validation.add(
+            "predicted-site-confidence",
+            validate.WARN,
+            message,
+            remedy="The site is mostly reliable but some residues are "
+            "not. Check whether the low-confidence ones line the pocket "
+            "before trusting contacts involving them.",
+            value=confidence.mean_plddt,
+        )
+    else:
+        validation.add(
+            "predicted-site-confidence",
+            validate.PASS,
+            message,
+            value=confidence.mean_plddt,
+        )
+
+
 def run_screen(config: Config) -> Outcome:
     """Receptor prep, site detection, ligand prep, docking, analysis."""
     outdir = Path(config.outdir)
@@ -534,6 +602,12 @@ def run_screen(config: Config) -> Outcome:
     # whether a mutation matters, and a mutation in the pocket is something
     # the user should see before spending an hour of CPU on the run.
     variant_results = _check_variants(config, structure, box, outdir, validation)
+
+    # For a predicted model, how good the prediction is *where the docking
+    # happens* is the question that decides whether any of this means
+    # anything -- and it is not answered by the chain's mean pLDDT, which
+    # mixes a well-folded domain with disordered tails.
+    _check_predicted_confidence(config, structure, box, validation)
 
     receptor_result = prepare_receptor(config, structure=structure, box=box)
     validate.check_pdbqt(
