@@ -85,6 +85,13 @@ export const api = {
       body: JSON.stringify({ pdb_id: pdbId }),
     }),
 
+  // The same description for a structure already on disk.
+  describeStructure: (path) =>
+    request('/api/structure/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+
   // Publication figures.
   figureCatalogue: (runId) =>
     request(`/api/runs/${encodeURIComponent(runId)}/figures`),

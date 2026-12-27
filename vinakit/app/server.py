@@ -252,26 +252,39 @@ def create_app(workspace: Optional[Path] = None):
         and the path returned is the one a run should then be given.
         """
         raw = str(payload.get("pdb_id") or "").strip()
-        if not raw:
-            raise HTTPException(status_code=400, detail="give a PDB ID")
-        if not pdbio.looks_like_pdb_id(raw):
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"{raw!r} is not a PDB ID. Expected four characters "
-                    "starting with a digit, such as 1M17."
-                ),
-            )
+        given_path = str(payload.get("path") or "").strip()
 
-        pdb_id = pdbio.normalise_pdb_id(raw)
-        cache = root / "structures"
-        cache.mkdir(parents=True, exist_ok=True)
-        try:
-            text, path = pdbio.fetch_pdb(pdb_id, cache_dir=cache)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except (RuntimeError, ValueError) as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if given_path:
+            # An uploaded structure gets the same inspection as a fetched
+            # one. Without it, a file with no bound ligand looks fine right
+            # up until the run refuses to guess a site.
+            path = safe_path(given_path)
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="no such file")
+            text = path.read_text(errors="replace")
+            pdb_id = path.stem
+        elif raw:
+            if not pdbio.looks_like_pdb_id(raw):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{raw!r} is not a PDB ID. Expected four characters "
+                        "starting with a digit, such as 1M17."
+                    ),
+                )
+            pdb_id = pdbio.normalise_pdb_id(raw)
+            cache = root / "structures"
+            cache.mkdir(parents=True, exist_ok=True)
+            try:
+                text, path = pdbio.fetch_pdb(pdb_id, cache_dir=cache)
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except (RuntimeError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        else:
+            raise HTTPException(
+                status_code=400, detail="give a PDB ID or an uploaded path"
+            )
 
         try:
             structure = pdbio.parse_pdb(text, path=path, pdb_id=pdb_id)

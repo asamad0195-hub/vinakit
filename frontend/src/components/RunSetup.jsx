@@ -3,6 +3,48 @@ import { api } from '../api.js'
 import { Button, Field, Input, Note, Panel, Select, Textarea } from './ui.jsx'
 import StructurePicker from './StructurePicker.jsx'
 
+// Turn the site chooser's state into the fields the API expects. Only the
+// chosen mode's fields are sent: passing several would let the pipeline
+// silently prefer one over another.
+function sitePayload(site) {
+  if (!site) return {}
+  if (site.mode === 'ligand' && site.ligand) {
+    return { site_ligand: site.ligand }
+  }
+  if (site.mode === 'residues' && site.residues?.trim()) {
+    return {
+      site_residues: site.residues
+        .split(',')
+        .map((r) => r.trim())
+        .filter(Boolean),
+    }
+  }
+  if (site.mode === 'box') {
+    const centre = (site.center || []).map(Number)
+    const size = (site.size || []).map(Number)
+    const complete = (a) => a.length === 3 && a.every((v) => Number.isFinite(v))
+    const out = {}
+    if (complete(centre)) out.box_center = centre
+    if (complete(size)) out.box_size = size
+    return out
+  }
+  if (site.mode === 'blind') return { blind: true }
+  return {}
+}
+
+// Whether the chosen mode is actually filled in. The pipeline refuses to
+// guess a site, so catching it here beats failing after receptor prep.
+function siteReady(site) {
+  if (!site) return false
+  if (site.mode === 'ligand') return Boolean(site.ligand)
+  if (site.mode === 'residues') return Boolean(site.residues?.trim())
+  if (site.mode === 'box') {
+    const payload = sitePayload(site)
+    return Boolean(payload.box_center && payload.box_size)
+  }
+  return site.mode === 'blind'
+}
+
 const EXAMPLE = `C#Cc1cccc(Nc2ncnc3cc(OCCOC)c(OCCOC)cc23)c1\terlotinib
 COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1\tgefitinib
 CC(=O)Oc1ccccc1C(=O)O\taspirin
@@ -56,7 +98,8 @@ export default function RunSetup({ onStarted, busy }) {
         payload.receptor_path = receptor.path
         payload.name = receptor.name.replace(/\.[^.]+$/, '')
       }
-      if (receptor?.siteLigand) payload.site_ligand = receptor.siteLigand
+
+      Object.assign(payload, sitePayload(receptor?.site))
 
       const job = await api.startScreen(payload)
       onStarted?.(job)
@@ -70,7 +113,8 @@ export default function RunSetup({ onStarted, busy }) {
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#')).length
 
-  const ready = Boolean(receptor?.path) && ligandCount > 0
+  const hasSite = siteReady(receptor?.site)
+  const ready = Boolean(receptor?.path) && ligandCount > 0 && hasSite
 
   return (
     <div className="mx-auto grid w-full max-w-5xl gap-4 lg:grid-cols-2">
@@ -182,7 +226,9 @@ export default function RunSetup({ onStarted, busy }) {
               ? 'A run is in progress'
               : !receptor?.path
                 ? 'Choose a receptor first'
-                : `Dock ${ligandCount} compound${ligandCount === 1 ? '' : 's'}`}
+                : !hasSite
+                  ? 'Choose a binding site'
+                  : `Dock ${ligandCount} compound${ligandCount === 1 ? '' : 's'}`}
           </Button>
         </Panel>
       </div>
