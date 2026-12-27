@@ -1,0 +1,132 @@
+# Build the Windows desktop application.
+#
+# PyInstaller does not cross-compile: a bundle is built by and for the
+# machine that builds it, so a Windows .exe cannot be produced on macOS or
+# Linux. This runs on GitHub's Windows runner instead, which is the only
+# Windows machine the project needs.
+#
+# Run it by hand from the Actions tab (Run workflow), or push a tag:
+#
+#     git tag v0.1.0 && git push origin v0.1.0
+#
+# A manual run leaves the build as an artifact on the run page, kept for
+# 90 days. A tagged run also attaches it to the release.
+
+name: Windows app
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_days:
+        description: "Days to keep the artifact"
+        required: false
+        default: "14"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # only used by the release step on a tag
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Miniforge, not setup-python: OpenMM has no PyPI wheel at all, and
+      # PDBFixer needs it. conda-forge is the only channel that carries
+      # this whole stack as Windows binaries.
+      - name: Set up the conda environment
+        uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: environment.yml
+          activate-environment: vinakit
+          auto-activate-base: false
+
+      - name: Report the environment
+        run: |
+          python -c "import sys, platform; print(sys.version); print(platform.machine())"
+          conda list
+
+      # conda-forge has no Windows build of vina, which is why it is not in
+      # environment.yml. This fetches the project's official release binary.
+      - name: Install AutoDock Vina
+        run: python packaging/install_vina.py
+
+      - name: Install vinakit and PyInstaller
+        run: |
+          python -m pip install -e ".[app,analysis]"
+          python -m pip install pyinstaller
+
+      # The built interface is committed, so no Node step is needed. Fail
+      # here rather than shipping a bundle that opens on the placeholder.
+      - name: Check the interface was built
+        run: |
+          if (-not (Test-Path "vinakit/app/static/index.html")) {
+            Write-Error "vinakit/app/static/index.html is missing; build the frontend and commit it"
+          }
+
+      - name: Check the environment
+        run: python -m vinakit doctor
+        continue-on-error: true
+
+      - name: Build
+        run: pyinstaller --noconfirm --clean packaging/vinakit.spec
+
+      # A bundle that cannot start is worth catching here rather than on
+      # somebody's laptop. The app is a windowed binary, so it is checked
+      # through the CLI entry point in the same bundle.
+      - name: Smoke-test the bundle
+        run: |
+          $exe = "dist/vinakit/vinakit.exe"
+          if (-not (Test-Path $exe)) { Write-Error "no executable at $exe" }
+          Write-Host "bundle size:"
+          "{0:N0} MB" -f ((Get-ChildItem dist/vinakit -Recurse | Measure-Object Length -Sum).Sum / 1MB)
+          if (Test-Path "dist/vinakit/vina.exe") {
+            Write-Host "vina is bundled:"
+            & "dist/vinakit/vina.exe" --version
+          } else {
+            Write-Warning "vina.exe is NOT in the bundle; it will not be able to dock"
+          }
+
+      - name: Add a README to the folder
+        run: Copy-Item packaging/windows-readme.txt dist/vinakit/README.txt
+
+      - name: Name the build
+        id: name
+        run: |
+          $ref = "${{ github.ref_name }}"
+          $stamp = if ($ref -match '^v') { $ref } else { "$(Get-Date -Format yyyyMMdd)-$($env:GITHUB_SHA.Substring(0,7))" }
+          "name=vinakit-windows-x64-$stamp" >> $env:GITHUB_OUTPUT
+
+      - name: Zip it
+        run: Compress-Archive -Path dist/vinakit/* -DestinationPath "${{ steps.name.outputs.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.name.outputs.name }}
+          path: ${{ steps.name.outputs.name }}.zip
+          retention-days: ${{ github.event.inputs.keep_days || 14 }}
+          compression-level: 0 # already a zip
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.name.outputs.name }}.zip
+          body: |
+            Windows x64 build. Unzip and run `vinakit.exe`.
+
+            Not code-signed, so SmartScreen will warn on first run: choose
+            "More info" then "Run anyway".
+
+            AutoDock Vina is included. MODELLER and reduce are not; the
+            app says what it found under "Environment".

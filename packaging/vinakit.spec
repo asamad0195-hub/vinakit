@@ -34,9 +34,19 @@
 # emulation because RDKit has no ARM64 Windows wheel. Do not try to build
 # this on an ARM64 Windows Python: the dependencies will not install.
 #
-# Vina itself is deliberately NOT bundled. It is a separate executable with
-# its own licence, and the toolkit finds it on PATH; see
-# packaging/install_vina.py.
+# Vina IS bundled, when the build machine has it.
+#
+# This spec used to leave it out, on the grounds that it is a separate
+# executable that the toolkit finds on PATH. For a bundle that reasoning
+# is backwards: the bundle exists so that somebody with no Python and no
+# install can run the app, and they therefore have no step at which to put
+# anything on PATH. A bundle without Vina opens, prepares a receptor,
+# prepares ligands and then cannot dock, which is the one thing it was
+# handed over to do.
+#
+# AutoDock Vina is Apache-2.0, so redistribution is allowed with the
+# licence carried alongside; the build copies it in next to the executable
+# and `deps.find_vina` looks there before PATH.
 
 import sys
 from pathlib import Path
@@ -50,7 +60,7 @@ binaries = []
 hiddenimports = []
 
 # Packages that need everything: submodules, data files and shared objects.
-for package in ("rdkit", "MDAnalysis", "prolif", "meeko", "gemmi"):
+for package in ("rdkit", "MDAnalysis", "prolif", "meeko", "gemmi", "matplotlib"):
     try:
         package_datas, package_binaries, package_hidden = collect_all(package)
     except Exception as exc:  # a package that is not installed is optional
@@ -87,6 +97,26 @@ hiddenimports += [
     "vinakit.variants",
     "vinakit.hostinfo",
     "vinakit.depict",
+    "vinakit.alphafold",
+    "vinakit.config",
+    "vinakit.convert",
+    "vinakit.defaults",
+    "vinakit.deps",
+    "vinakit.export",
+    "vinakit.figures",
+    "vinakit.interpreters",
+    "vinakit.logging_setup",
+    "vinakit.modeller_bridge",
+    "vinakit.pdbio",
+    "vinakit.prompts",
+    "vinakit.pubchem",
+    # matplotlib picks its backend from a string at runtime, so none of
+    # these is a visible import. Agg draws the raster figures; the other
+    # three are what the vector export formats go through.
+    "matplotlib.backends.backend_agg",
+    "matplotlib.backends.backend_pdf",
+    "matplotlib.backends.backend_svg",
+    "matplotlib.backends.backend_ps",
 ]
 
 try:
@@ -129,6 +159,42 @@ try:
 except Exception as exc:
     print(f"[vinakit.spec] Open Babel not bundled: {exc}")
 
+# AutoDock Vina, copied in beside the executable.
+import os
+import shutil as _shutil
+
+_vina = _shutil.which("vina")
+if _vina:
+    binaries.append((_vina, "."))
+    # Apache-2.0 requires the licence to travel with the binary. Look for
+    # one near it; if the build machine has none, say so loudly rather than
+    # shipping the binary bare.
+    _vina_dir = Path(_vina).resolve().parent
+    _licence = None
+    for _candidate in (
+        _vina_dir / "LICENSE",
+        _vina_dir.parent / "LICENSE",
+        _vina_dir.parent / "share" / "vina" / "LICENSE",
+        _vina_dir.parent / "info" / "LICENSE.txt",
+    ):
+        if _candidate.is_file():
+            _licence = _candidate
+            break
+    if _licence:
+        datas.append((str(_licence), "licences/autodock-vina"))
+    else:
+        print(
+            "[vinakit.spec] WARNING: bundling vina from "
+            f"{_vina} but found no LICENSE beside it. AutoDock Vina is "
+            "Apache-2.0 and the licence must ship with the binary -- add "
+            "one to licences/autodock-vina/ before distributing this build."
+        )
+else:
+    print(
+        "[vinakit.spec] WARNING: no vina on PATH, so this bundle will not "
+        "be able to dock. Install it first: see packaging/install_vina.py."
+    )
+
 # The built user interface.
 static = project_root / "vinakit" / "app" / "static"
 if (static / "index.html").exists():
@@ -148,9 +214,12 @@ analysis = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[str(project_root / "packaging" / "runtime_openbabel.py")],
-    # Matplotlib and friends arrive as transitive dependencies and add
-    # roughly 100 MB that nothing in this app draws with.
-    excludes=["tkinter", "matplotlib", "IPython", "pytest", "notebook"],
+    # matplotlib is NOT excluded, though it is large. Every figure on the
+    # analysis page -- the multi-panel journal figures, the interaction
+    # heatmap, the per-residue plots -- is drawn with it, so a bundle built
+    # without it opens fine and then fails on the one page people build
+    # bundles to hand over.
+    excludes=["tkinter", "IPython", "pytest", "notebook"],
     noarchive=False,
 )
 

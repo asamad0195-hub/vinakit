@@ -385,7 +385,7 @@ def _dock_binary(
     scoring: str,
     timeout: float,
 ) -> tuple[Path, str]:
-    binary = shutil.which("vina")
+    binary = deps.find_vina()
     if not binary:
         raise DockingError("the vina binary is not on PATH")
 
@@ -671,7 +671,7 @@ def score_only(
     sensibly in the prepared receptor -- a cheap, strong test of receptor
     preparation that does not depend on the search at all.
     """
-    binary = shutil.which("vina")
+    binary = deps.find_vina()
     if not binary:
         return None
 

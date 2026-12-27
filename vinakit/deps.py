@@ -14,10 +14,17 @@ The `doctor` subcommand renders this whole registry as a report.
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Optional
+
+from .logging_setup import get_logger
+
+log = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Registry data model
@@ -107,8 +114,48 @@ class Dependency:
 # ---------------------------------------------------------------------------
 
 
+def find_vina() -> Optional[str]:
+    """Locate the AutoDock Vina executable.
+
+    PATH alone is not enough once the app is frozen. A bundle hands
+    somebody a folder with no install step and therefore no opportunity to
+    put anything on PATH, so a Vina shipped beside the executable -- which
+    is the only way a bundle can dock at all -- would never be found.
+    Checked in order:
+
+      1. ``VINAKIT_VINA``, for a specific build, e.g. to reproduce an old
+         result against the version that produced it.
+      2. Beside the running executable, and in a PyInstaller bundle's
+         unpacked directory. Both are the frozen app's own copy.
+      3. PATH, which is the normal answer for a conda or Homebrew install.
+    """
+    override = os.environ.get("VINAKIT_VINA", "").strip()
+    if override:
+        candidate = Path(override)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+        # Named explicitly and wrong: say so rather than quietly falling
+        # through to a different Vina than the one that was asked for.
+        log.warning("VINAKIT_VINA is set to %s, which is not executable", override)
+
+    names = ("vina.exe", "vina") if os.name == "nt" else ("vina",)
+    roots: list[Path] = []
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys.executable).parent)
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            roots.append(Path(meipass))
+    for root in roots:
+        for name in names:
+            candidate = root / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+
+    return shutil.which("vina")
+
+
 def _probe_vina_binary() -> tuple[bool, str]:
-    path = shutil.which("vina")
+    path = find_vina()
     if not path:
         return False, "not on PATH"
     try:
