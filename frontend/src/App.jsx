@@ -18,6 +18,7 @@ import PosePanel from './components/PosePanel.jsx'
 import Diagram2D from './components/Diagram2D.jsx'
 import AdmetPanel from './components/AdmetPanel.jsx'
 import DoctorPanel from './components/DoctorPanel.jsx'
+import UpdatePanel from './components/UpdatePanel.jsx'
 import VariantPanel from './components/VariantPanel.jsx'
 import AnalysisPage from './components/AnalysisPage.jsx'
 import ConvertPanel from './components/ConvertPanel.jsx'
@@ -300,9 +301,12 @@ export default function App() {
           )}
 
           {page === 'environment' && (
-            <Panel title="Environment" className="min-h-0 flex-1">
-              <DoctorPanel />
-            </Panel>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+              <UpdatePanel />
+              <Panel title="Environment" className="min-h-0 flex-1">
+                <DoctorPanel />
+              </Panel>
+            </div>
           )}
         </main>
       </div>

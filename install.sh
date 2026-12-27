@@ -28,6 +28,7 @@ EXTRAS="app,analysis"
 ASSUME_YES=0
 SKIP_VINA=0
 ALLOW_ROSETTA=0
+MAKE_SHORTCUT=1
 
 REPO="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -50,12 +51,14 @@ Usage: ./install.sh [options]
                       use --extras "" for the bare command-line tool
   --skip-vina         do not install AutoDock Vina
   --allow-rosetta     on Apple silicon, accept the x86_64 Vina binary
+  --no-shortcut       do not add the app to the application list or desktop
   -y, --yes           do not prompt; install Miniforge if it is missing
   -h, --help          this message
 
 Everything is installed inside the conda environment. Nothing is written
 outside it except Miniforge, which goes to ~/miniforge3 if it is needed
-and you agree to it.
+and you agree to it, and the launcher, which goes in the application list
+and on the desktop unless you pass --no-shortcut.
 EOF
 }
 
@@ -66,6 +69,7 @@ while [ $# -gt 0 ]; do
         --extras) EXTRAS="${2:-}"; shift 2 ;;
         --skip-vina) SKIP_VINA=1; shift ;;
         --allow-rosetta) ALLOW_ROSETTA=1; shift ;;
+        --no-shortcut) MAKE_SHORTCUT=0; shift ;;
         -y|--yes) ASSUME_YES=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown option: $1  (try --help)" ;;
@@ -254,7 +258,19 @@ else
     "$PY" -m pip install -e "$REPO"
 fi
 
-# --- 5. check ------------------------------------------------------------
+# --- 5. a way to start it ------------------------------------------------
+
+# Without this the app can only be started by remembering a command inside
+# an activated environment, which is the part people forget. The launcher
+# runs the entry point by absolute path, so nothing has to be activated.
+if [ "$MAKE_SHORTCUT" -eq 1 ] && [ -n "$EXTRAS" ]; then
+    step "Adding it to the application list"
+    set +e
+    "$PY" -m vinakit shortcut
+    set -e
+fi
+
+# --- 6. check ------------------------------------------------------------
 
 step "Checking the environment"
 set +e
@@ -268,6 +284,7 @@ $(bold "Done.")
 
   Start the app:      $PY -m vinakit app
   Command line:       $PY -m vinakit --help
+  Check for updates:  $PY -m vinakit update
 
   Or, once conda is wired into your shell:
       conda activate $ENV_NAME

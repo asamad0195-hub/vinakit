@@ -67,8 +67,10 @@ toggle in the header.
 Install: `./install.sh` on macOS and Linux, or
 `powershell -ExecutionPolicy Bypass -File install.ps1` on Windows. It
 installs Miniforge if you have no conda, builds the environment, picks the
-right AutoDock Vina for the machine, and runs the environment check. Every
-route, including doing it by hand, is in
+right AutoDock Vina for the machine, adds the app to the application list
+and the desktop, and runs the environment check. After that, `vinakit
+update` fast-forwards the installation, and the app offers the same thing
+under Environment. Every route, including doing it by hand, is in
 [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ### Where inputs come from
@@ -210,8 +212,19 @@ The script finds a working conda or offers to install Miniforge, builds
 the `vinakit` environment, installs the AutoDock Vina package that suits
 the platform, installs vinakit, and finishes with `doctor`. It is safe to
 re-run: an existing environment is updated, never rebuilt or pruned. Pass
-`--help` for the options, which include a different environment name and
-leaving Vina out.
+`--help` for the options, which include a different environment name,
+leaving Vina out, and skipping the launcher.
+
+It finishes by adding a launcher -- `vinakit.app` in Applications on
+macOS, a Start Menu and desktop shortcut on Windows, a `.desktop` entry on
+Linux -- each pointing at the entry point by absolute path, so the app
+starts without activating anything. `vinakit shortcut --remove` takes them
+away again.
+
+To update later, `vinakit update` shows what is new and `vinakit update
+--apply` installs it; the app has the same under **Environment >
+Updates**, including an option to install updates when it starts. It only
+fast-forwards, and never over uncommitted changes.
 
 Doing it by hand is four commands and three traps:
 

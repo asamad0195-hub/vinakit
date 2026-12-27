@@ -25,6 +25,7 @@ param(
     [string]$EnvFile = "",
     [string]$Extras = "app,analysis",
     [switch]$SkipVina,
+    [switch]$NoShortcut,
     [switch]$Yes,
     [switch]$Help
 )
@@ -49,6 +50,7 @@ Usage: powershell -ExecutionPolicy Bypass -File install.ps1 [options]
   -Extras LIST      pip extras to install (default: app,analysis)
                     use -Extras "" for the bare command-line tool
   -SkipVina         do not install AutoDock Vina
+  -NoShortcut       do not add the app to the Start Menu or desktop
   -Yes              do not prompt; install Miniforge if it is missing
   -Help             this message
 
@@ -246,7 +248,17 @@ if ($Extras) {
 }
 if ($LASTEXITCODE -ne 0) { Stop-Install "pip could not install vinakit" }
 
-# --- 5. check ------------------------------------------------------------
+# --- 5. a way to start it ------------------------------------------------
+
+# Without this the app can only be started by remembering a command inside
+# an activated environment, which is the part people forget. The shortcut
+# runs the entry point by absolute path, so nothing has to be activated.
+if (-not $NoShortcut -and $Extras) {
+    Write-Step "Adding it to the Start Menu"
+    & $py -m vinakit shortcut
+}
+
+# --- 6. check ------------------------------------------------------------
 
 Write-Step "Checking the environment"
 & $py -m vinakit doctor
@@ -256,6 +268,7 @@ Write-Host "`nDone." -ForegroundColor Green
 Write-Host ""
 Write-Host "  Start the app:      $py -m vinakit app"
 Write-Host "  Command line:       $py -m vinakit --help"
+Write-Host "  Check for updates:  $py -m vinakit update"
 Write-Host ""
 Write-Host "  Or, once conda is wired into your shell:"
 Write-Host "      conda activate $Name"

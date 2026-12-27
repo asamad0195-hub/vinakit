@@ -28,6 +28,86 @@ from ..logging_setup import get_logger
 
 log = get_logger("app.server")
 
+#: What the launch-time check did, if anything, so the first page load can
+#: say so. A dict rather than a flag because the panel shows the steps.
+_launch_update: dict = {}
+
+
+def update_preferences() -> dict:
+    """When updates are looked for, and whether they install themselves."""
+    from . import settings as settings_mod
+
+    stored = settings_mod.load()
+    check = stored.get("update_check_on_launch")
+    auto = stored.get("update_auto_install")
+    return {
+        # Looking is the default: an install that silently rots is worse
+        # than one that mentions a new version on the Environment page.
+        "check_on_launch": True if check is None else bool(check),
+        # Installing is not. Code changing under someone mid-study, without
+        # them asking, is not a thing to do by default.
+        "auto_install": bool(auto),
+    }
+
+
+def check_for_updates_at_launch() -> dict:
+    """Look for an update once, and install it if that was asked for.
+
+    Runs on a background thread so a slow or unreachable remote cannot hold
+    up the window opening. Every failure is swallowed into the result: not
+    being able to reach GitHub is not a reason for the app not to start.
+    """
+    from .. import update as update_mod
+
+    preferences = update_preferences()
+    if not preferences["check_on_launch"]:
+        return {}
+    try:
+        state = update_mod.status(fetch=True)
+    except Exception as error:  # pragma: no cover - defensive
+        log.warning("the update check failed: %s", error)
+        return {}
+
+    if state.error or state.behind == 0:
+        return {"checked": True, "behind": state.behind, "error": state.error}
+
+    log.info("%d new commits on origin/%s", state.behind, state.branch)
+    if not preferences["auto_install"]:
+        return {"checked": True, "behind": state.behind, "installed": False}
+
+    if not state.updatable:
+        log.info("not installing automatically: %s", state.blocked_because)
+        return {
+            "checked": True,
+            "behind": state.behind,
+            "installed": False,
+            "error": state.blocked_because,
+        }
+
+    result = update_mod.apply()
+    log.info("installed an update automatically: ok=%s", result["ok"])
+    return {
+        "checked": True,
+        "behind": state.behind,
+        "installed": result["ok"],
+        "steps": result["steps"],
+        "restart_required": result["restart_required"],
+        "rerun_installer": result["rerun_installer"],
+        "error": result["error"],
+    }
+
+
+def _start_launch_check() -> None:
+    """Fire the launch-time check on a thread, once per process."""
+    import threading
+
+    def run() -> None:
+        global _launch_update
+        _launch_update = check_for_updates_at_launch()
+
+    threading.Thread(target=run, name="vinakit-update-check", daemon=True).start()
+
+
 try:  # pragma: no cover - exercised by the absence of the dependency
     # `from __future__ import annotations` turns every annotation into a
     # string, and FastAPI resolves those against this module's globals — not
@@ -347,6 +427,61 @@ def create_app(workspace: Optional[Path] = None):
             "ready": not missing,
             "missing_required": [e["name"] for e in missing],
         }
+
+    # -- updates -----------------------------------------------------------
+
+    @app.get("/api/update")
+    def update_status(fetch: bool = Query(True)) -> dict[str, Any]:
+        """Whether a newer version is available, and the preferences.
+
+        ``fetch`` false answers from the last fetch without touching the
+        network, which is what a page that is merely being redrawn wants.
+        """
+        from .. import update as update_mod
+
+        state = update_mod.status(fetch=fetch)
+        return {
+            "status": state.as_dict(),
+            "settings": update_preferences(),
+            "applied_at_launch": _launch_update.copy(),
+        }
+
+    @app.post("/api/update")
+    def update_apply() -> dict[str, Any]:
+        """Fast-forward this installation."""
+        from .. import update as update_mod
+
+        result = update_mod.apply()
+        log.info(
+            "update requested: ok=%s restart=%s", result["ok"], result["restart_required"]
+        )
+        return result
+
+    @app.post("/api/update/settings")
+    def update_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Change when updates are looked for, and whether they install."""
+        values: dict[str, Any] = {}
+        if "check_on_launch" in payload:
+            values["update_check_on_launch"] = bool(payload["check_on_launch"])
+        if "auto_install" in payload:
+            values["update_auto_install"] = bool(payload["auto_install"])
+        if not values:
+            raise HTTPException(
+                status_code=400,
+                detail="give check_on_launch, auto_install, or both",
+            )
+        # The two settings only make sense together, and either one can be
+        # sent on its own, so the pair is kept coherent here rather than
+        # relying on the interface to prevent the nonsensical combination.
+        # Installing without looking cannot happen, and leaving "install
+        # automatically" switched on while nothing ever looks would be a
+        # setting that silently does nothing.
+        if values.get("update_auto_install"):
+            values["update_check_on_launch"] = True
+        if values.get("update_check_on_launch") is False:
+            values["update_auto_install"] = False
+        settings.save(values)
+        return {"settings": update_preferences()}
 
     # -- jobs --------------------------------------------------------------
 
@@ -2182,6 +2317,12 @@ def serve(
 ) -> None:
     """Run the API server."""
     import uvicorn
+
+    # Looking for an update is a preference, and the check reads it; this
+    # only sets it going. It is a thread so that an unreachable remote
+    # delays nothing, and it runs here rather than in `create_app` so that
+    # building the app in a test never touches the network.
+    _start_launch_check()
 
     uvicorn.run(
         create_app(workspace),

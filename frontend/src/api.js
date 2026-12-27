@@ -29,6 +29,11 @@ export const api = {
   reveal: (path) =>
     request('/api/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   doctor: () => request('/api/doctor'),
+  updateStatus: (fetchRemote = true) =>
+    request(`/api/update?fetch=${fetchRemote ? 'true' : 'false'}`),
+  updateApply: () => request('/api/update', { method: 'POST' }),
+  updateSettings: (payload) =>
+    request('/api/update/settings', { method: 'POST', body: JSON.stringify(payload) }),
 
   workspace: () => request('/api/workspace'),
   setWorkspace: (payload) =>

@@ -297,6 +297,54 @@ def build_parser() -> argparse.ArgumentParser:
         help="open in the default web browser instead of a native window",
     )
 
+    # update
+    update_parser = subparsers.add_parser(
+        "update",
+        help="check for a newer version, and install it",
+        description="Both installer scripts leave a git clone behind with "
+        "an editable install pointing at it, so updating is a fast-forward "
+        "and a restart. With no flags this only reports what is available.",
+    )
+    update_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="install the update, not just report it",
+    )
+    update_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="report against the last fetch instead of contacting the remote",
+    )
+    update_parser.add_argument(
+        "--extras",
+        default="app,analysis",
+        help="pip extras to reinstall with, if dependencies changed "
+        "(default: app,analysis)",
+    )
+    update_parser.add_argument(
+        "--json", action="store_true", help="machine-readable output"
+    )
+
+    # shortcut
+    shortcut_parser = subparsers.add_parser(
+        "shortcut",
+        help="add the app to the application list and the desktop",
+        description="Create a launcher for the desktop app: an application "
+        "bundle on macOS, Start Menu and desktop shortcuts on Windows, a "
+        ".desktop entry on Linux.",
+    )
+    shortcut_parser.add_argument(
+        "--no-desktop",
+        action="store_true",
+        help="only add it to the application list, not the desktop",
+    )
+    shortcut_parser.add_argument(
+        "--remove", action="store_true", help="remove the launchers instead"
+    )
+    shortcut_parser.add_argument(
+        "--json", action="store_true", help="machine-readable output"
+    )
+
     # init-config
     init = subparsers.add_parser(
         "init-config", help="write a commented example config file"
@@ -750,6 +798,96 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_update(args: argparse.Namespace) -> int:
+    """Report what an update would bring, or install it."""
+    import json as _json
+
+    from . import update as update_mod
+
+    if args.apply:
+        result = update_mod.apply(extras=args.extras)
+        if args.json:
+            print(_json.dumps(result, indent=2))
+            return 0 if result["ok"] else 1
+        if result["error"]:
+            print(result["error"])
+            return 1
+        for step in result["steps"]:
+            mark = "ok " if step["ok"] else "FAILED"
+            print(f"  [{mark}] {step['what']}")
+            if step["detail"]:
+                for line in step["detail"].splitlines():
+                    print(f"           {line}")
+        if result["rerun_installer"]:
+            print()
+            print(
+                "The conda environment changed in this update. Run the "
+                "installer again to apply it:"
+            )
+            print("  ./install.sh          # macOS and Linux")
+            print("  .\\install.ps1        # Windows")
+        if result["restart_required"]:
+            print()
+            print("Restart the app to pick this up.")
+        return 0 if result["ok"] else 1
+
+    state = update_mod.status(fetch=not args.offline)
+    if args.json:
+        print(_json.dumps(state.as_dict(), indent=2))
+        return 0
+
+    if state.error:
+        print(state.error)
+        return 1
+
+    print(f"installed at {state.repo}")
+    print(f"branch       {state.branch}")
+    print(f"commit       {state.local[:7]}")
+    if state.behind == 0 and state.ahead == 0:
+        print()
+        print("Up to date.")
+        return 0
+    if state.behind:
+        plural = "commit" if state.behind == 1 else "commits"
+        print()
+        print(f"{state.behind} new {plural} on origin/{state.branch}:")
+        for commit in state.commits:
+            print(f"  {commit['sha']}  {commit['date']}  {commit['subject']}")
+    if state.blocked_because:
+        print()
+        print(state.blocked_because)
+        return 1
+    if state.updatable:
+        print()
+        print("Install it with: vinakit update --apply")
+    return 0
+
+
+def cmd_shortcut(args: argparse.Namespace) -> int:
+    """Create or remove the desktop and application-list launchers."""
+    import json as _json
+
+    from . import shortcuts
+
+    if args.remove:
+        result = shortcuts.remove()
+    else:
+        result = shortcuts.create(desktop=not args.no_desktop)
+
+    if args.json:
+        print(_json.dumps(result, indent=2))
+        return 0 if result["ok"] else 1
+
+    for step in result["steps"]:
+        mark = "ok " if step["ok"] else "FAILED"
+        print(f"  [{mark}] {step['what']}")
+        if step["detail"]:
+            print(f"           {step['detail']}")
+    if result["error"]:
+        print(result["error"])
+    return 0 if result["ok"] else 1
+
+
 def cmd_init_config(args: argparse.Namespace) -> int:
     path = Path(args.path)
     if path.exists():
@@ -1187,6 +1325,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "doctor":
         setup_logging(verbose=False, quiet=True)
         return cmd_doctor(args)
+    if args.command == "update":
+        return cmd_update(args)
+
+    if args.command == "shortcut":
+        return cmd_shortcut(args)
+
     if args.command == "init-config":
         return cmd_init_config(args)
     if args.command == "app":
