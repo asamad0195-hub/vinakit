@@ -295,6 +295,55 @@ def create_app(workspace: Optional[Path] = None):
 
     # -- fetching a structure ---------------------------------------------
 
+    @app.post("/api/pubchem/resolve")
+    def pubchem_resolve(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Turn compound names or CIDs into SMILES.
+
+        PubChem lookup existed only in the CLI, so anyone working in the
+        window had to find a SMILES string elsewhere and paste it in --
+        for compounds the toolkit could already fetch by name.
+
+        No SDF is requested: the ligand box wants a SMILES line, and
+        asking for structures as well would make a ten-name lookup slow
+        for nothing.
+        """
+        from .. import pubchem
+
+        raw = payload.get("queries") or []
+        if isinstance(raw, str):
+            raw = [line for line in raw.splitlines()]
+        queries = [str(q).strip() for q in raw if str(q).strip()]
+        if not queries:
+            raise HTTPException(status_code=400, detail="name at least one compound")
+        if len(queries) > 50:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{len(queries)} compounds at once. PubChem asks for no more "
+                    "than five requests a second, so the app caps a lookup at 50; "
+                    "use `vinakit fetch` for a larger library."
+                ),
+            )
+
+        found, failed = pubchem.fetch_many(queries, with_sdf=False)
+        return {
+            "found": [
+                {
+                    "query": c.query,
+                    "cid": c.cid,
+                    "name": c.label,
+                    "smiles": c.smiles,
+                    "formula": c.formula,
+                    "molecular_weight": c.molecular_weight,
+                    "url": c.url,
+                }
+                for c in found
+            ],
+            "failed": [
+                {"query": f.query, "reason": f.reason, "kind": f.kind} for f in failed
+            ],
+        }
+
     @app.post("/api/site/preview")
     def site_preview(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """The grid box a site specification would produce, without running.
@@ -664,20 +713,41 @@ def create_app(workspace: Optional[Path] = None):
                 status_code=404, detail=f"no such file: {missing[0]}"
             )
 
-        out_dir = (
-            safe_path(str(payload["out_dir"]))
-            if payload.get("out_dir")
-            else sources[0].parent / "mol2"
-        )
         poses = payload.get("poses")
-        records = convert_mod.to_mol2_many(
-            sources,
-            out_dir,
-            poses=int(poses) if poses else None,
-            charges=str(payload.get("charges") or "gasteiger"),
+        charges = str(payload.get("charges") or "gasteiger")
+        explicit_out = (
+            safe_path(str(payload["out_dir"])) if payload.get("out_dir") else None
         )
+
+        # "Written beside the source" has to mean each source, not the
+        # first one. A selection spanning poses/, docked/ and ligands/ was
+        # all being written into whichever folder happened to come first,
+        # so files appeared somewhere the panel had not promised.
+        records = []
+        out_dirs: list[str] = []
+        if explicit_out:
+            records = convert_mod.to_mol2_many(
+                sources, explicit_out, poses=int(poses) if poses else None,
+                charges=charges,
+            )
+            out_dirs.append(str(explicit_out))
+        else:
+            grouped: dict[Path, list[Path]] = {}
+            for source in sources:
+                grouped.setdefault(source.parent, []).append(source)
+            for parent, group in grouped.items():
+                target_dir = parent / "mol2"
+                records.extend(
+                    convert_mod.to_mol2_many(
+                        group, target_dir, poses=int(poses) if poses else None,
+                        charges=charges,
+                    )
+                )
+                out_dirs.append(str(target_dir))
+
         return {
-            "out_dir": str(out_dir),
+            "out_dir": out_dirs[0] if len(out_dirs) == 1 else None,
+            "out_dirs": out_dirs,
             "results": [r.as_dict() for r in records],
         }
 
@@ -824,10 +894,14 @@ def create_app(workspace: Optional[Path] = None):
 
         summary_path = directory / "summary.txt"
         config_path = directory / "config.resolved.yaml"
+        summary = summary_path.read_text() if summary_path.exists() else ""
         return {
             "rows": rows,
             "columns": list(rows[0].keys()) if rows else [],
-            "summary": summary_path.read_text() if summary_path.exists() else "",
+            "summary": summary,
+            # The run's own checks, so the table can state what qualifies it
+            # rather than leaving that behind a button.
+            "caveats": _summary_caveats(summary),
             "config": config_path.read_text() if config_path.exists() else "",
             "vina_conf": (directory / "vina.conf").read_text()
             if (directory / "vina.conf").exists()
@@ -959,6 +1033,7 @@ def create_app(workspace: Optional[Path] = None):
             sdf,
             by_residue,
             ligand_name=ligand,
+            display_names=_residue_names(directory),
             include_vdw=include_vdw,
             theme=theme if theme in depict_mod.THEMES else "dark",
             width=width,
@@ -1151,6 +1226,94 @@ def _common_receptor_args(payload: dict[str, Any]) -> list[str]:
     if payload.get("keep_het"):
         args += ["--keep-het", ",".join(payload["keep_het"])]
     return args
+
+
+#: How a validation line appears in a run's summary, e.g.
+#: "  [WARN] box-source: blind docking over the whole protein", optionally
+#: followed by an indented "-> what to do about it".
+_CHECK_LINE = re.compile(r"^\s*\[(WARN|FAIL)\]\s+([a-z0-9-]+):\s*(.+)$", re.I)
+_CHECK_DETAIL = re.compile(r"^\s*->\s*(.+)$")
+
+
+def _summary_caveats(summary: str) -> list[dict[str, str]]:
+    """The run's own validation warnings, as structured entries.
+
+    These are written into summary.txt, which the app showed only behind a
+    "Show report" button. That is the wrong place for them: the single most
+    important thing about a blind run -- that its scores are not comparable
+    between ligands -- was hidden one click away from the ranked table it
+    invalidates. Pulling them out lets the table carry them.
+
+    Duplicates are dropped. The same condition is reported by more than one
+    check (box-geometry repeats what box-volume already said), and a stack
+    of four warnings saying one thing trains people to skip all of them.
+    """
+    caveats: list[dict[str, str]] = []
+    kept: list[str] = []
+    lines = summary.splitlines()
+    for index, line in enumerate(lines):
+        match = _CHECK_LINE.match(line)
+        if not match:
+            continue
+        level, code, message = match.groups()
+        message = message.strip()
+        # One condition is reported by several checks, each phrased a
+        # little differently: box-geometry restates, at length, what
+        # box-source already said in a sentence. Treat a message that
+        # starts with one already kept -- or that one already kept starts
+        # with -- as the same finding, keeping whichever came first, since
+        # the checks are written most-specific first.
+        if any(
+            message.startswith(earlier) or earlier.startswith(message)
+            for earlier in kept
+        ):
+            continue
+        kept.append(message)
+        detail = ""
+        if index + 1 < len(lines):
+            follows = _CHECK_DETAIL.match(lines[index + 1])
+            if follows:
+                detail = follows.group(1).strip()
+        caveats.append(
+            {
+                "level": level.lower(),
+                "code": code.lower(),
+                "message": message,
+                "detail": detail,
+            }
+        )
+    return caveats
+
+
+def _residue_names(directory: Path) -> dict[str, str]:
+    """Map 'A:721' to 'THR' for every polymer residue of a run's receptor.
+
+    Interaction labels carry chain and number only, because that is the one
+    identity that survives a renumbering. A figure needs the name too: a
+    reader cannot tell a gatekeeper threonine from a hinge methionine by
+    number alone. Returns an empty map if the receptor cannot be read, and
+    the diagram then falls back to chain and number.
+    """
+    folder = directory / "receptor"
+    for name in (
+        "receptor_h_ordered.pdb",
+        "receptor_clean.pdb",
+        "receptor_h.pdb",
+    ):
+        candidate = folder / name
+        if not candidate.exists():
+            continue
+        try:
+            from ..pdbio import load_structure as _load
+
+            structure = _load(candidate)
+            return {
+                residue.label: residue.resname.strip()
+                for residue in structure.polymer_residues(1)
+            }
+        except Exception:
+            return {}
+    return {}
 
 
 def _residues_in_box(structure, grid, *, model: int = 1) -> list[str]:

@@ -353,13 +353,16 @@ function ResultsPage(props) {
             {results.summary || 'No summary was written for this run.'}
           </pre>
         ) : (
-          <ResultsTable
-            rows={results.rows}
-            columns={results.columns}
-            selected={selected}
-            onSelect={onSelect}
-            admetByName={admetByName}
-          />
+          <>
+            <RunCaveats caveats={results.caveats} />
+            <ResultsTable
+              rows={results.rows}
+              columns={results.columns}
+              selected={selected}
+              onSelect={onSelect}
+              admetByName={admetByName}
+            />
+          </>
         )}
       </Panel>
 
@@ -515,5 +518,72 @@ function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme }) {
         </div>
       </div>
     </header>
+  )
+}
+
+/**
+ * What qualifies this table, stated above it.
+ *
+ * These are the run's own validation checks, which were written into
+ * summary.txt and shown only behind "Show report". That is the wrong place
+ * for them: the single most important fact about a blind run -- that its
+ * scores are not comparable between ligands -- was one click away from the
+ * ranking it invalidates, and nothing on the table hinted it was there.
+ *
+ * The first two are shown; the rest open on request. A wall of warnings
+ * above every table teaches people to scroll past all of them, which
+ * costs more than it saves.
+ */
+function RunCaveats({ caveats }) {
+  const [expanded, setExpanded] = useState(false)
+
+  // The table works out the score-resolution warning itself, from the rows
+  // it is drawing, and words it better. Repeating it here would put the
+  // same finding on screen twice.
+  const relevant = (caveats || []).filter((c) => c.code !== 'ranking-resolution')
+  if (!relevant.length) return null
+
+  const shown = expanded ? relevant : relevant.slice(0, 2)
+  const hidden = relevant.length - shown.length
+
+  return (
+    <div className="mb-3 space-y-1.5">
+      {shown.map((caveat) => (
+        <div
+          key={caveat.code + caveat.message}
+          className={cx(
+            'rounded-lg border px-3 py-2',
+            caveat.level === 'fail'
+              ? 'border-bad/40 bg-bad-wash'
+              : 'border-warn/40 bg-warn-wash',
+          )}
+        >
+          <p className="text-xs leading-relaxed text-ink-1">{caveat.message}</p>
+          {caveat.detail && (
+            <p className="mt-0.5 text-2xs leading-relaxed text-ink-2">
+              {caveat.detail}
+            </p>
+          )}
+        </div>
+      ))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="text-2xs text-ink-2 underline-offset-2 hover:text-ink-1 hover:underline"
+        >
+          {hidden} more check{hidden === 1 ? '' : 's'} from this run
+        </button>
+      )}
+      {expanded && relevant.length > 2 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(false)}
+          className="text-2xs text-ink-2 underline-offset-2 hover:text-ink-1 hover:underline"
+        >
+          Show fewer
+        </button>
+      )}
+    </div>
   )
 }

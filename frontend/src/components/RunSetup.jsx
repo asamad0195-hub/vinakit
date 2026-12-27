@@ -176,6 +176,12 @@ export default function RunSetup({ onStarted, busy }) {
               spellCheck={false}
             />
           </Field>
+          <PubchemLookup onResolved={(lines) =>
+            setLigands((current) =>
+              current.trim() ? `${current.replace(/\s+$/, '')}\n${lines}` : lines,
+            )
+          } />
+
           <div className="mt-2 flex gap-2">
             <Button onClick={() => ligandFileRef.current?.click()}>
               Load .smi or .sdf
@@ -273,6 +279,97 @@ export default function RunSetup({ onStarted, busy }) {
           </Button>
         </Panel>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Compounds by name, from PubChem.
+ *
+ * The toolkit has resolved names and CIDs since the CLI's `fetch`
+ * command, but the window offered no way to use it: anyone working here
+ * had to find a SMILES string somewhere else and paste it in, for
+ * compounds the toolkit could already look up.
+ *
+ * What comes back is appended as SMILES lines rather than replacing the
+ * box, because a lookup is usually an addition to a library being built
+ * up, not a new library.
+ */
+function PubchemLookup({ onResolved }) {
+  const [query, setQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [report, setReport] = useState(null)
+  const [error, setError] = useState('')
+
+  async function run() {
+    const queries = query
+      .split(/[\n,]/)
+      .map((q) => q.trim())
+      .filter(Boolean)
+    if (!queries.length) return
+
+    setBusy(true)
+    setError('')
+    setReport(null)
+    try {
+      const data = await api.resolvePubchem(queries)
+      const lines = data.found
+        .filter((c) => c.smiles)
+        // The name goes on the line so the run's tables carry it, rather
+        // than a bare SMILES nobody can read back.
+        .map((c) => `${c.smiles}\t${c.name.replace(/\s+/g, '_')}`)
+        .join('\n')
+      if (lines) onResolved(lines)
+      setReport(data)
+      if (data.found.length) setQuery('')
+    } catch (exc) {
+      setError(exc.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5">
+      <p className="mb-1.5 text-2xs font-semibold text-ink-1">
+        Or look them up by name
+      </p>
+      <div className="flex gap-2">
+        <Input
+          value={query}
+          placeholder="imatinib, osimertinib, 2244"
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') run()
+          }}
+        />
+        <Button onClick={run} disabled={busy || !query.trim()}>
+          {busy ? 'Looking up…' : 'PubChem'}
+        </Button>
+      </div>
+      <p className="mt-1 text-2xs text-ink-2">
+        Names, synonyms or CIDs, separated by commas. Each one found is
+        appended above as a SMILES line.
+      </p>
+
+      {error && <Note tone="bad" className="mt-2">{error}</Note>}
+
+      {report && (
+        <div className="mt-2 space-y-1">
+          {report.found.map((c) => (
+            <p key={c.cid} className="text-2xs text-ink-2">
+              <span className="font-medium text-good">added</span>{' '}
+              <span className="font-mono text-ink-1">{c.name}</span> · CID {c.cid}
+              {c.formula ? ` · ${c.formula}` : ''}
+            </p>
+          ))}
+          {report.failed.map((f) => (
+            <p key={f.query} className="text-2xs text-bad">
+              {f.query}: {f.reason}
+            </p>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

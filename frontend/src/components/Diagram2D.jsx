@@ -40,15 +40,15 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
         // Drawn generously and scaled down to fit, rather than drawn small:
         // the chips keep their spacing relative to the molecule either way,
         // and the same file is what gets exported.
-        width: 1100,
-        height: 820,
+        width: expanded ? 1100 : 680,
+        height: expanded ? 820 : 500,
       })
       .then((data) => !cancelled && setState({ status: 'ready', data }))
       .catch((error) => !cancelled && setState({ status: 'error', error: error.message }))
     return () => {
       cancelled = true
     }
-  }, [runId, ligand, pose, includeVdw, theme])
+  }, [runId, ligand, pose, includeVdw, theme, expanded])
 
   if (state.status === 'idle') {
     return (
@@ -128,7 +128,10 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
           type="button"
           onClick={() => setExpanded(true)}
           title="Click to open at full size"
-          className="min-h-0 flex-1 cursor-zoom-in overflow-auto rounded-xl border border-line bg-surface-2 p-2 text-left"
+          // A floor and a ceiling, not flex-1: in the narrow side column a
+          // flexible box collapsed to a few pixels and the diagram showed
+          // as a sliver.
+          className="max-h-[22rem] min-h-[11rem] shrink-0 cursor-zoom-in overflow-hidden rounded-xl border border-line bg-surface-2 p-2 text-left"
         >
           {figure}
         </button>

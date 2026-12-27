@@ -94,6 +94,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  resolvePubchem: (queries) =>
+    request('/api/pubchem/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ queries }),
+    }),
+
   sitePreview: (payload) =>
     request('/api/site/preview', { method: 'POST', body: JSON.stringify(payload) }),
 

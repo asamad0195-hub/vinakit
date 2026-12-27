@@ -271,7 +271,12 @@ export default function ConvertPanel({ runId }) {
 
       <Panel
         title="Result"
-        subtitle={results ? results.out_dir : 'Converted files are written beside the source'}
+        subtitle={
+          results
+            ? results.out_dir ||
+              `Written into ${results.out_dirs?.length ?? 0} mol2/ folders, one beside each source`
+            : 'Each file is written into a mol2/ folder beside itself'
+        }
         className="min-h-0"
       >
         {error && (
