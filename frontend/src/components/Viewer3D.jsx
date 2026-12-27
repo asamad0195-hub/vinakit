@@ -233,6 +233,19 @@ export default function Viewer3D({
     </Button>
   )
 
+  // The interaction types actually drawn, with the colour each falls
+  // back to, so the panel offers a swatch per type on screen.
+  const interactionKinds = useMemo(() => {
+    const seen = new Map()
+    for (const line of interactionLines) {
+      if (!seen.has(line.kind)) {
+        seen.set(line.kind, { kind: line.kind, label: line.type_label || line.kind, fallback: line.colour })
+      }
+    }
+    return [...seen.values()]
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linesKey])
+
   const canvasColour = BACKGROUNDS[style.background]?.colour || BACKGROUNDS.dark.colour
 
   return (
@@ -340,6 +353,7 @@ export default function Viewer3D({
           style={style}
           set={set}
           poseCount={poses.length}
+          interactionKinds={interactionKinds}
           onClose={() => setShowStyle(false)}
           onReset={() => setStyle({ ...DEFAULT_STYLE })}
         />
@@ -425,7 +439,7 @@ const CONTACT_SCHEMES = [
   ['orangeCarbon', 'Orange carbons'],
 ]
 
-function StylePanel({ style, set, poseCount, onClose, onReset }) {
+function StylePanel({ style, set, poseCount, interactionKinds = [], onClose, onReset }) {
   // The panel holds more rows than a half-height viewer is tall, and the
   // viewer clips what overflows it. Left to grow, the panel ran off the
   // top of the canvas and took the protein colour controls with it --
@@ -549,20 +563,68 @@ function StylePanel({ style, set, poseCount, onClose, onReset }) {
         checked={style.labelResidues}
         onChange={(labelResidues) => set({ labelResidues })}
       />
-      <Checkbox
-        label="Interaction distances"
-        hint="The measured length of each dashed line, in angstroms"
-        checked={style.labelDistances}
-        onChange={(labelDistances) => set({ labelDistances })}
-      />
-      <Slider
-        label="Interaction line weight"
-        value={style.interactionWidth}
-        onChange={(interactionWidth) => set({ interactionWidth })}
-        min={0.03}
-        max={0.22}
-        step={0.01}
-      />
+      {interactionKinds.length > 0 && (
+        <div className="space-y-2 rounded-lg border border-line bg-surface-1 p-2">
+          <p className="text-2xs font-semibold uppercase tracking-wider text-ink-2">
+            Dashed interaction lines
+          </p>
+          <Slider
+            label="Thickness"
+            value={style.interactionWidth}
+            onChange={(interactionWidth) => set({ interactionWidth })}
+            min={0.03}
+            max={0.22}
+            step={0.01}
+          />
+          <Field label="Colour">
+            <Select
+              value={style.interactionColourMode}
+              onChange={(event) => set({ interactionColourMode: event.target.value })}
+            >
+              <option value="type">One per interaction type</option>
+              <option value="one">One colour for all</option>
+            </Select>
+          </Field>
+          {style.interactionColourMode === 'one' ? (
+            <Swatch
+              label="All lines"
+              value={style.interactionColour}
+              onChange={(interactionColour) => set({ interactionColour })}
+            />
+          ) : (
+            interactionKinds.map(({ kind, label, fallback }) => (
+              <Swatch
+                key={kind}
+                label={label}
+                value={(style.interactionColours || {})[kind] || fallback}
+                onChange={(colour) =>
+                  set({ interactionColours: { ...(style.interactionColours || {}), [kind]: colour } })
+                }
+              />
+            ))
+          )}
+          <Checkbox
+            label="Show the distance"
+            hint="The measured length of each line, in angstroms"
+            checked={style.labelDistances}
+            onChange={(labelDistances) => set({ labelDistances })}
+          />
+          <Button
+            size="sm"
+            variant="ghost"
+            className="w-full"
+            onClick={() =>
+              set({
+                interactionColourMode: 'type',
+                interactionColours: {},
+                interactionWidth: DEFAULT_STYLE.interactionWidth,
+              })
+            }
+          >
+            Reset line colours
+          </Button>
+        </div>
+      )}
 
       <Field label="Background">
         <Select

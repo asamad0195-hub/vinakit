@@ -73,6 +73,13 @@ export const DEFAULT_STYLE = {
   showInteractions: true,
   labelDistances: true,
   interactionWidth: 0.12,
+  // 'type' takes each line's colour from the interaction it shows, which
+  // is what keeps the 3D view and the 2D map readable against each other.
+  // 'one' paints them all the same, for a figure where the lines are meant
+  // to read as one annotation rather than as a classification.
+  interactionColourMode: 'type',
+  interactionColour: '#67e8f9',
+  interactionColours: {},
   outline: true,
   outlineWidth: 0.08,
   cartoonThickness: 0.4,
@@ -221,11 +228,15 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
         if (!Array.isArray(from) || !Array.isArray(to)) continue
         const start = { x: from[0], y: from[1], z: from[2] }
         const end = { x: to[0], y: to[1], z: to[2] }
+        const colour =
+          style.interactionColourMode === 'one'
+            ? style.interactionColour || '#67e8f9'
+            : (style.interactionColours || {})[line.kind] || line.colour || '#94a3b8'
         viewer.addCylinder({
           start,
           end,
           radius: style.interactionWidth || 0.12,
-          color: line.colour || '#94a3b8',
+          color: colour,
           dashed: true,
           dashLength: 0.28,
           gapLength: 0.2,
@@ -241,7 +252,7 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
             },
             font: 'IBM Plex Mono',
             fontSize: 8,
-            fontColor: line.colour || palette.labelInk,
+            fontColor: colour || palette.labelInk,
             backgroundColor: palette.labelBg,
             backgroundOpacity: 0.4,
             showBackground: true,
