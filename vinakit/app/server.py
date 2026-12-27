@@ -480,6 +480,53 @@ def create_app(workspace: Optional[Path] = None):
             "results": [r.as_dict() for r in records],
         }
 
+    @app.get("/api/runs/{run_id}/contacts")
+    def run_contacts(run_id: str, layout: str = "long"):
+        """A run's scores joined to the residues each pose touches.
+
+        Served as CSV text rather than JSON so the browser can hand it
+        straight to a download, which is what it is for.
+        """
+        from .. import export as export_mod
+
+        directory = run_dir(run_id)
+        try:
+            contacts = export_mod.collect(directory)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if not contacts:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "This run has no interaction analysis, so there are no "
+                    "residues to join the scores to. The scores alone are "
+                    "in results.csv."
+                ),
+            )
+
+        import tempfile
+
+        writer = (
+            export_mod.write_wide if layout == "wide" else export_mod.write_long
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = writer(
+                contacts, Path(tmp) / "contacts.csv", run_dir=directory
+            )
+            text = path.read_text()
+
+        name = "contacts_by_ligand" if layout == "wide" else "contacts"
+        return Response(
+            content=text,
+            media_type="text/csv",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{run_id}_{name}.csv"'
+                )
+            },
+        )
+
     @app.get("/api/runs/{run_id}/convertible")
     def convertible(run_id: str) -> dict[str, Any]:
         """Files in a run that are worth converting, grouped by what they are."""

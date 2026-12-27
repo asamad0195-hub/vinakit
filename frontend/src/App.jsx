@@ -29,7 +29,7 @@ const PAGES = [
   ['run', 'Run', 'Watch the job as it goes'],
   ['results', 'Results', 'Ranked table, poses and contacts'],
   ['analysis', 'Analysis', 'Publication figures'],
-  ['export', 'Export', 'Convert poses and receptor to mol2'],
+  ['export', 'Export', 'Score tables, contacts and mol2 files'],
   ['receptor', 'Receptor check', 'Sequence and variant report'],
   ['environment', 'Environment', 'Which backends are present'],
 ]

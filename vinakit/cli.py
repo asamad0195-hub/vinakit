@@ -351,6 +351,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="where downloaded structures and UniProt entries are kept",
     )
 
+    # export
+    export_parser = subparsers.add_parser(
+        "export",
+        help="export a run's scores joined to the residues each pose touches",
+        description=(
+            "Write one table with both halves of a result: what scored, "
+            "and what it touched.\n\n"
+            "The long layout gives one row per ligand-residue pair, which "
+            "is what you filter and plot. The wide layout gives one row "
+            "per ligand with residues collapsed into grouped columns, "
+            "which is what goes in a manuscript."
+        ),
+    )
+    export_parser.add_argument(
+        "run", type=Path, help="a finished run directory"
+    )
+    export_parser.add_argument(
+        "-o", "--out", type=Path, default=None,
+        help="output CSV (default: contacts.csv inside the run directory)",
+    )
+    export_parser.add_argument(
+        "--layout", choices=("long", "wide", "both"), default="long",
+        help="one row per residue (long), per ligand (wide), or both",
+    )
+    export_parser.add_argument(
+        "--no-comments", action="store_true",
+        help="omit the header comment lines, for tools that cannot skip "
+             "them (this also drops the caveat the table travels with)",
+    )
+
     # fetch
     fetch_parser = subparsers.add_parser(
         "fetch",
@@ -916,6 +946,73 @@ def cmd_figures(args) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def cmd_export(args) -> int:
+    """Join a run's scores to its per-residue contacts.
+
+    Exits 3 rather than 0 when the run has scores but no interaction
+    analysis. An empty contacts table written with a cheerful exit code
+    would be read as "this compound touches nothing", when the truth is
+    that nobody looked.
+    """
+    from . import export as export_mod
+
+    run_dir = Path(args.run)
+    if not run_dir.is_dir():
+        print(f"{run_dir} is not a directory", file=sys.stderr)
+        return 2
+
+    try:
+        contacts = export_mod.collect(run_dir)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if not contacts:
+        print(
+            f"{run_dir} has no interaction analysis, so there are no "
+            "residues to join the scores to. The scores alone are in "
+            f"{run_dir / 'results.csv'}.",
+            file=sys.stderr,
+        )
+        return 3
+
+    comments = not args.no_comments
+    written = []
+    if args.layout in ("long", "both"):
+        target = (
+            Path(args.out)
+            if args.out and args.layout != "both"
+            else run_dir / "contacts.csv"
+        )
+        written.append(
+            export_mod.write_long(
+                contacts, target, run_dir=run_dir, comments=comments
+            )
+        )
+    if args.layout in ("wide", "both"):
+        target = (
+            Path(args.out)
+            if args.out and args.layout != "both"
+            else run_dir / "contacts_by_ligand.csv"
+        )
+        written.append(
+            export_mod.write_wide(
+                contacts, target, run_dir=run_dir, comments=comments
+            )
+        )
+
+    ligands = len({c.ligand for c in contacts})
+    poses = sorted({c.pose for c in contacts})
+    print(
+        f"{len(contacts)} contact(s) for {ligands} ligand(s), "
+        f"from pose {', '.join(str(p) for p in poses)}"
+    )
+    for path in written:
+        print(f"  written: {path}")
+    print(f"  note: {export_mod.STANDING_CAVEAT}")
+    return 0
+
+
 def cmd_fetch(args) -> int:
     """Download structures from AlphaFold and compounds from PubChem.
 
@@ -1048,6 +1145,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "export":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_export(args)
     if args.command == "fetch":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_fetch(args)

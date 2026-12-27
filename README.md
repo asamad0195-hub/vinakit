@@ -117,6 +117,43 @@ volume, and discrimination goes with it. The run says so, recommends an
 exhaustiveness, and asks you to treat the output as a shortlist of
 regions to re-dock in a focused box rather than as affinities.
 
+### Exporting scores with the residues they touch
+
+The pipeline writes scores and contacts to separate files, because one is
+per ligand and the other per residue and neither shape holds both well.
+The table you want for a paper does hold both, so `vinakit export` joins
+them:
+
+```bash
+vinakit export run/                  # contacts.csv, one row per residue
+vinakit export run/ --layout wide    # one row per ligand, for a manuscript
+vinakit export run/ --layout both
+```
+
+The long layout is one row per ligand-residue pair — rank, ligand,
+affinity, pose, residue, chain, number, name, interaction types — which
+is the shape to filter, pivot and plot. The wide layout is one row per
+ligand with residues collapsed into grouped columns (hydrogen bonds,
+hydrophobic, π-stacking, salt bridges, halogen), labelled `THR A:790`
+rather than `A:790`, because a reader comparing against a paper reads
+names.
+
+Both carry a header comment naming the pose the contacts came from and
+repeating the caveat, and `--no-comments` says in its own help that
+removing them removes the caveat too. The comment lines are a real cost:
+they break a naive `read_csv`. They are there because a number copied out
+of a spreadsheet into a manuscript loses every caveat not physically
+attached to it, and two apply here. Contacts are from the **top-scoring
+pose only** — mode 2, often a few tenths of a kcal/mol behind, may sit
+somewhere else entirely — and they are contacts of a **docked** pose, so
+they describe what the scoring function favoured rather than what is
+known to bind.
+
+Exporting a run whose scores exist but whose interactions were never
+computed exits 3, not 0. An empty contacts table with a successful exit
+code reads as "this compound touches nothing", when the truth is that
+nobody looked.
+
 ### What the app does not change
 
 It runs the pipeline **non-interactively**. The CLI asks when a choice would
