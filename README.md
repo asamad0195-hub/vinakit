@@ -203,6 +203,67 @@ experimental structure, and the UniProt sequence check is **omitted**
 for predicted models, because an AlphaFold model is built from the
 UniProt sequence and "it matched" is a tautology rather than evidence.
 
+### Docking known binders as controls
+
+If you are docking against EGFR, the PDB holds four hundred other EGFR
+structures and many have something bound. Those compounds are the best
+controls available: molecules somebody crystallised in this protein, so
+they are known to occupy it. Switched on, they are docked beside your
+library.
+
+```bash
+vinakit known P00533                      # list them
+vinakit known 1M17 --show-excluded        # and what was filtered, with reasons
+vinakit screen 1M17 --ligands lib.smi --reference-ligands 5 -o run
+```
+
+Off by default — it needs the network, adds docking time, and changes
+the box. In the app it is a checkbox under Advanced.
+
+**Why the obvious approach fails.** Counting how often each component
+appears and taking the top returns, for EGFR, in order: sulfate,
+chloride, AMP-PNP, magnesium, N-acetylglucosamine, ethylene glycol,
+glycerol and MES buffer. Eight of the nine most frequent ligands are
+crystallisation additives; the first real inhibitor is below them.
+Frequency measures what was in the drop, not what binds.
+
+Structure alone does not fix it either. AMP-PNP has 31 heavy atoms,
+three rings and ten carbons, so every drug-likeness filter passes it —
+and it is a non-hydrolysable ATP analogue, a substrate mimic rather than
+an inhibitor. Listing it as a "known inhibitor" for a kinase would be
+wrong in a way no number reveals. So cofactors are excluded by an
+explicit list, and every exclusion is counted and reported rather than
+done silently.
+
+On EGFR that leaves gefitinib and a series of quinazoline and
+aminopyrimidine inhibitors. Docked beside erlotinib and aspirin they
+score −8.38 to −7.93, against erlotinib at −7.18 and aspirin last at
+−5.91.
+
+**What these compounds are, and are not.** They are observed binders —
+real evidence. They are *not* compounds of known potency: the PDB
+carries no affinity data, so a millimolar fragment and a marketed drug
+appear identically. They are called reference ligands throughout for
+that reason.
+
+Three caveats travel with every result, in the CLI, the app and the
+sidecar JSON:
+
+- Each was solved in **its own** structure with its own induced fit, so
+  docking it here is **cross-docking**, which scores systematically worse
+  than redocking. A reference ligand scoring below one of your compounds
+  says more about this receptor's conformation than about your compound.
+- Frequency reflects **study interest**, not binding.
+- Turning this on **can change your own compounds' scores**. The box is
+  sized to hold the largest molecule in the library, so a bulky control
+  grows it — erlotinib moved from −7.387 to −7.184 in testing. Compare
+  scores only within one run.
+
+Controls are named `REF-<component>` in the results table, because a
+control you cannot tell apart from a test compound is worse than no
+control. The structure's own bound ligand is excluded: that is the
+redock control and counting it twice would flatter the result.
+
 ### What the app does not change
 
 It runs the pipeline **non-interactively**. The CLI asks when a choice would

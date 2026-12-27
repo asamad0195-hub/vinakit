@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
 import { api } from '../api.js'
-import { Button, Field, Input, Note, Panel, Select, Textarea } from './ui.jsx'
+import { Button, Checkbox, Field, Input, Note, Panel, Select, Textarea } from './ui.jsx'
 import StructurePicker from './StructurePicker.jsx'
 import Viewer3D from './Viewer3D.jsx'
 import useSitePreview from '../useSitePreview.js'
@@ -66,6 +66,10 @@ export default function RunSetup({ onStarted, busy }) {
   const [ph, setPh] = useState(7.4)
   const [numModes, setNumModes] = useState(9)
   const [advanced, setAdvanced] = useState(false)
+  // Off by default. It adds docking time, needs the network, and changes
+  // the box size, so it is a choice rather than something that happens.
+  const [useReferences, setUseReferences] = useState(false)
+  const [nReferences, setNReferences] = useState(5)
   const [error, setError] = useState('')
   const ligandFileRef = useRef(null)
 
@@ -88,6 +92,7 @@ export default function RunSetup({ onStarted, busy }) {
       const payload = {
         ligands_text: ligands,
         exhaustiveness: Number(exhaustiveness),
+        reference_ligands: useReferences ? Number(nReferences) : 0,
         num_modes: Number(numModes),
         ph: Number(ph),
       }
@@ -249,6 +254,48 @@ export default function RunSetup({ onStarted, busy }) {
                   className="tnum"
                 />
               </Field>
+
+              <div className="border-t border-line pt-3">
+                <Checkbox
+                  checked={useReferences}
+                  onChange={() => setUseReferences((on) => !on)}
+                  label="Dock known binders as controls"
+                />
+                <p className="mt-1 text-2xs leading-relaxed text-ink-2">
+                  Compounds crystallised in this same target in other PDB
+                  entries, docked alongside your library. They show whether
+                  the setup recovers binders at all, and where your
+                  compounds sit against chemistry that already works.
+                </p>
+
+                {useReferences && (
+                  <>
+                    <Field
+                      label="How many"
+                      hint="Most frequently crystallised first."
+                      className="mt-2"
+                    >
+                      <Input
+                        type="number"
+                        min="1"
+                        max="25"
+                        value={nReferences}
+                        onChange={(e) => setNReferences(e.target.value)}
+                        className="tnum"
+                      />
+                    </Field>
+                    <Note className="mt-2">
+                      They are known <em>binders</em>, not compounds of
+                      known potency — the PDB carries no affinity data.
+                      Each was solved in its own structure, so docking it
+                      here is cross-docking and scores worse than
+                      redocking. And a bulky control grows the search box,
+                      which can shift your own compounds' scores, so
+                      compare only within one run.
+                    </Note>
+                  </>
+                )}
+              </div>
             </div>
           )}
 

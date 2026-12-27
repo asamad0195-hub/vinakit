@@ -588,6 +588,135 @@ def _check_predicted_confidence(config, structure, box, validation) -> None:
         )
 
 
+def _add_reference_ligands(
+    config, library_path, structure, variant_results, box, outdir, validation
+):
+    """Append compounds observed bound to this target elsewhere in the PDB.
+
+    Returns the library to dock and the names that are controls rather
+    than the user's compounds, so the results can say which is which. A
+    control the reader cannot tell apart from a test compound is worse
+    than no control.
+
+    Every failure here is non-fatal. The reference set is a control, and
+    losing a control must not lose the run the user actually asked for.
+    """
+    from . import known as known_mod
+
+    accession = ""
+    for report in variant_results or []:
+        if getattr(report, "accession", ""):
+            accession = report.accession
+            break
+    if not accession:
+        source = str(getattr(config, "receptor", "") or config.pdb_id or "")
+        from . import alphafold as _alphafold
+
+        if _alphafold.looks_like_alphafold(source):
+            accession = _alphafold.accession_from(source)
+
+    if not accession:
+        validation.add(
+            "reference-ligands",
+            validate.SKIP,
+            "reference ligands were requested but this receptor could not "
+            "be mapped to a UniProt accession, so the PDB cannot be "
+            "searched for other structures of the same target",
+            remedy="This happens with a stripped file that has no DBREF "
+            "record. Supply the library's controls yourself.",
+        )
+        return library_path, set()
+
+    # The ligand already in this receptor is the redock control and is
+    # covered separately; docking it again under another name would double
+    # count it.
+    already_here = {
+        het.resname.upper()
+        for het in getattr(box, "hetero", []) or []
+        if getattr(het, "resname", "")
+    }
+    native = str(getattr(config, "site_ligand", "") or "")
+    if native:
+        already_here.add(native.split()[0].upper())
+    detail = str(box.detail or "") if hasattr(box, "detail") else ""
+    if detail:
+        already_here.add(detail.split(":")[0].split()[0].upper())
+
+    try:
+        found = known_mod.reference_ligands(
+            accession,
+            limit=config.reference_ligands,
+            include_cofactors=config.reference_include_cofactors,
+            exclude=already_here,
+            cache_dir=Path(config.cache_dir) if getattr(config, "cache_dir", None)
+            else outdir.parent / ".cache",
+        )
+    except known_mod.KnownError as exc:
+        validation.add(
+            "reference-ligands",
+            validate.WARN,
+            f"reference ligands could not be fetched: {exc}",
+            remedy="The run continues with your library alone.",
+        )
+        return library_path, set()
+
+    if not found.kept:
+        validation.add(
+            "reference-ligands",
+            validate.SKIP,
+            f"no suitable reference ligand was found for {accession} "
+            f"among {found.entries_searched} PDB entries",
+        )
+        return library_path, set()
+
+    log_decision(
+        log,
+        f"docking {len(found.kept)} reference ligand(s) for {accession} "
+        "as positive controls",
+        {
+            "found": ", ".join(l.comp_id for l in found.kept),
+            "searched": f"{found.entries_searched} PDB entries",
+            "set aside": "; ".join(
+                f"{n} {reason}" for reason, n in found.exclusion_counts().items()
+            ),
+            "caveat": known_mod.STANDING_CAVEATS[1],
+        },
+    )
+
+    merged = outdir / "ligands_with_references.smi"
+    names: set[str] = set()
+    lines = [library_path.read_text(errors="replace").rstrip()]
+    for ligand in found.kept:
+        # The prefix is what makes a control legible in the results table.
+        name = f"REF-{ligand.comp_id}"
+        names.add(name)
+        lines.append(f"{ligand.smiles}\t{name}")
+    merged.write_text("\n".join(lines) + "\n")
+
+    (outdir / "reference_ligands.json").write_text(
+        json.dumps(
+            {
+                "accession": accession,
+                "entries_searched": found.entries_searched,
+                "caveats": list(known_mod.STANDING_CAVEATS),
+                "kept": [l.to_dict() for l in found.kept],
+                "set_aside": found.exclusion_counts(),
+                "notes": found.notes,
+            },
+            indent=2,
+        )
+    )
+
+    validation.add(
+        "reference-ligands",
+        validate.PASS,
+        f"{len(found.kept)} compound(s) known to bind {accession} were "
+        f"added as controls: {', '.join(l.comp_id for l in found.kept)}",
+        remedy=known_mod.STANDING_CAVEATS[1],
+    )
+    return merged, names
+
+
 def run_screen(config: Config) -> Outcome:
     """Receptor prep, site detection, ligand prep, docking, analysis."""
     outdir = Path(config.outdir)
@@ -618,8 +747,16 @@ def run_screen(config: Config) -> Outcome:
     if config.ligands is None:
         return Outcome(ok=False, summary="no ligand library was given")
 
+    library_path = Path(config.ligands)
+    reference_names: set[str] = set()
+    if config.reference_ligands > 0:
+        library_path, reference_names = _add_reference_ligands(
+            config, library_path, structure, variant_results, box, outdir,
+            validation,
+        )
+
     batch = ligprep.prepare_library(
-        config.ligands,
+        library_path,
         outdir / "ligands",
         ph=config.ph,
         enumerate_states=config.enumerate_protomers,

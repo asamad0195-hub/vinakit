@@ -214,6 +214,19 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
         help="skip redocking the co-crystal ligand",
     )
     group.add_argument(
+        "--reference-ligands", type=int, metavar="N", default=None,
+        help="also dock N compounds observed bound to this target in other "
+             "PDB entries, as positive controls (0 = off, the default). "
+             "They are known binders, not compounds of known potency.",
+    )
+    group.add_argument(
+        "--reference-cofactors", dest="reference_include_cofactors",
+        action="store_true", default=None,
+        help="let cofactors and substrate analogues count as reference "
+             "ligands. Off by default: AMP-PNP binds a kinase tightly and "
+             "looks drug-like, but it is a substrate mimic, not an inhibitor",
+    )
+    group.add_argument(
         "--no-mutation-check", dest="check_mutations", action="store_false",
         default=None,
         help="skip comparing the receptor's sequence against UniProt "
@@ -397,6 +410,44 @@ def build_parser() -> argparse.ArgumentParser:
     variants_parser.add_argument(
         "--cache-dir", type=Path, default=None,
         help="where downloaded structures and UniProt entries are kept",
+    )
+
+    # known
+    known_parser = subparsers.add_parser(
+        "known",
+        help="list compounds observed bound to a target elsewhere in the PDB",
+        description=(
+            "Find reference ligands for a target.\n\n"
+            "These are compounds somebody crystallised in this protein, so "
+            "they are known binders. They are NOT compounds of known "
+            "potency: the PDB carries no affinity data, so a millimolar "
+            "fragment and a marketed drug appear here identically."
+        ),
+    )
+    known_parser.add_argument(
+        "target",
+        help="UniProt accession (P00533) or a PDB ID whose chain maps to one",
+    )
+    known_parser.add_argument(
+        "-n", "--limit", type=int, default=15,
+        help="how many to list, most frequently crystallised first "
+             "(default 15)",
+    )
+    known_parser.add_argument(
+        "--cofactors", action="store_true",
+        help="include cofactors and substrate analogues",
+    )
+    known_parser.add_argument(
+        "--show-excluded", action="store_true",
+        help="also list what was set aside, and why",
+    )
+    known_parser.add_argument(
+        "--smiles", action="store_true",
+        help="print as a SMILES library, ready to dock",
+    )
+    known_parser.add_argument(
+        "--cache-dir", type=Path, default=None,
+        help="where the PDB ligand index is kept",
     )
 
     # methods
@@ -1165,6 +1216,99 @@ def cmd_figures(args) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def cmd_known(args) -> int:
+    """List compounds observed bound to a target elsewhere in the PDB.
+
+    Exits 3 when the target resolves but nothing suitable was found. That
+    is a real answer -- plenty of targets have structures with nothing
+    but buffer bound -- and it is not the same as a failed lookup.
+    """
+    from . import known as known_mod
+    from . import pdbio as _pdbio
+    from . import variants as _variants
+
+    target = args.target.strip()
+    cache = Path(args.cache_dir) if args.cache_dir else None
+    accession = target.upper()
+    exclude: set[str] = set()
+
+    # A PDB ID has to be resolved to an accession first, and its own bound
+    # ligand set aside: it is the redock control, not a reference.
+    if _pdbio.looks_like_pdb_id(target):
+        try:
+            structure = _pdbio.load_structure(target, cache_dir=cache)
+            reports = _variants.check_structure(structure, cache_dir=cache)
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            print(f"{target}: {exc}", file=sys.stderr)
+            return 2
+        accession = next(
+            (r.accession for r in reports if getattr(r, "accession", "")), ""
+        )
+        if not accession:
+            print(
+                f"{target} could not be mapped to a UniProt accession, so "
+                "the PDB cannot be searched for other structures of the "
+                "same target.",
+                file=sys.stderr,
+            )
+            return 2
+        # This structure's own bound ligand is the redock control, not a
+        # reference: docking it again under another name would double
+        # count the one compound whose pose is already known here.
+        exclude = {
+            het.resname.upper()
+            for het in structure.het_residues()
+            if getattr(het, "resname", "")
+        }
+        print(f"{target} maps to UniProt {accession}", file=sys.stderr)
+
+    try:
+        found = known_mod.reference_ligands(
+            accession,
+            limit=args.limit,
+            include_cofactors=args.cofactors,
+            exclude=exclude,
+            cache_dir=cache,
+        )
+    except known_mod.KnownError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.smiles:
+        for ligand in found.kept:
+            print(f"{ligand.smiles}\tREF-{ligand.comp_id}")
+        return 0 if found.kept else 3
+
+    for line in found.summary_lines():
+        print(line)
+    if not found.kept:
+        for note in found.notes:
+            print(f"  note: {note}")
+        return 3
+
+    print()
+    print(f"{'ID':8s} {'seen':>4s} {'MW':>8s}  name")
+    for ligand in found.kept:
+        weight = f"{ligand.formula_weight:.1f}" if ligand.formula_weight else "?"
+        print(
+            f"{ligand.comp_id:8s} {ligand.n_entries:4d} {weight:>8s}  "
+            f"{ligand.name[:44]}"
+        )
+
+    if args.show_excluded:
+        print()
+        print("set aside:")
+        for ligand in sorted(found.excluded, key=lambda l: l.excluded):
+            print(f"  {ligand.comp_id:8s} {ligand.excluded}")
+
+    print()
+    for note in found.notes:
+        print(f"note: {note}")
+    for caveat in known_mod.STANDING_CAVEATS:
+        print(_wrap_note(caveat))
+    return 0
+
+
 def cmd_methods(args) -> int:
     """Write a methods paragraph from a run's own record.
 
@@ -1421,6 +1565,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "known":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_known(args)
     if args.command == "methods":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_methods(args)

@@ -98,6 +98,14 @@ class Config:
     # -- validation ---------------------------------------------------------
     validate: bool = True
     redock_native: bool = True
+
+    #: How many compounds observed bound to this target elsewhere in the
+    #: PDB to dock alongside the library, as positive controls. 0 is off.
+    reference_ligands: int = 0
+    #: Include cofactors and substrate analogues among them. Off by
+    #: default: AMP-PNP binds a kinase tightly and is drug-like by every
+    #: structural measure, but it is a substrate mimic, not an inhibitor.
+    reference_include_cofactors: bool = False
     seed_replicates: int = 0  # 0 = off; else N seeds
     strict: bool = False  # treat validation warnings as errors
     #: Compare each chain against the UniProt entry its DBREF names, to
@@ -463,6 +471,8 @@ scoring: vina                 # vina|vinardo|ad4
 # --- validation -------------------------------------------------------
 validate: true
 redock_native: true           # redock the co-crystal ligand, report RMSD
+reference_ligands: 0          # dock N known binders from other PDB entries (0 = off)
+reference_include_cofactors: false  # include ATP analogues and other cofactors
 seed_replicates: 0            # 0 = off, else N seeds for convergence check
 strict: false                 # make validation warnings fatal
 

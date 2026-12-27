@@ -1590,6 +1590,7 @@ def _screen_args(payload: dict[str, Any], root: Path) -> tuple[list[str], str, P
         ("--seed", "seed"),
         ("--top-n", "top_n"),
         ("--scoring", "scoring"),
+        ("--reference-ligands", "reference_ligands"),
     ):
         if payload.get(key) is not None:
             args += [flag, str(payload[key])]
@@ -1598,6 +1599,8 @@ def _screen_args(payload: dict[str, Any], root: Path) -> tuple[list[str], str, P
         args.append("--strict")
     if payload.get("no_redock"):
         args.append("--no-redock-native")
+    if payload.get("reference_include_cofactors"):
+        args.append("--reference-cofactors")
 
     return args, source, outdir
 
