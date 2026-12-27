@@ -88,6 +88,12 @@ export const api = {
   },
 
   // Fetch a PDB entry and describe it, before committing to a run.
+  renderComposite: (runId, payload) =>
+    request(`/api/runs/${encodeURIComponent(runId)}/composite`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   sitePreview: (payload) =>
     request('/api/site/preview', { method: 'POST', body: JSON.stringify(payload) }),
 

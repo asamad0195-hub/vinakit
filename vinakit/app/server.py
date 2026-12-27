@@ -595,6 +595,37 @@ def create_app(workspace: Optional[Path] = None):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"run_id": run_id, "results": rendered}
 
+    @app.post("/api/runs/{run_id}/composite")
+    def make_composite(
+        run_id: str, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
+        """Assemble chosen panels into one lettered figure at a column width.
+
+        A paper carries one figure with panels a, b, c that a caption refers
+        to, not nine separate plots. ``images`` lets the browser contribute
+        the 3D pocket view as a panel, since nothing on the Python side can
+        render a protein.
+        """
+        directory = run_dir(run_id)
+        keys = [str(k) for k in (payload.get("keys") or [])]
+        images = payload.get("images") or []
+        if not keys and not images:
+            raise HTTPException(status_code=400, detail="choose at least one panel")
+        try:
+            result = figures_mod.render_composite(
+                directory,
+                keys,
+                fmt=str(payload.get("format") or "pdf"),
+                dpi=int(payload.get("dpi") or 300),
+                width=str(payload.get("width") or "double"),
+                transparent=bool(payload.get("transparent")),
+                name=str(payload.get("name") or "figure"),
+                images=images,
+            )
+        except figures_mod.FigureError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"run_id": run_id, **result}
+
     @app.get("/api/figure")
     def get_figure(path: str = Query(...)):
         """Serve a rendered figure, inline for preview or as a download."""

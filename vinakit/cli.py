@@ -489,6 +489,24 @@ def build_parser() -> argparse.ArgumentParser:
         "--list", action="store_true", dest="figure_list",
         help="list the figures available for this run and exit",
     )
+    figures_parser.add_argument(
+        "--composite", action="store_true",
+        help=(
+            "assemble the chosen figures into one lettered multi-panel "
+            "figure instead of writing them separately"
+        ),
+    )
+    figures_parser.add_argument(
+        "--width", default="double", choices=("single", "intermediate", "double"),
+        help=(
+            "printed width of a composite: single (89 mm), intermediate "
+            "(120 mm) or double (183 mm). Default: double"
+        ),
+    )
+    figures_parser.add_argument(
+        "--name", default="figure",
+        help="file name stem for a composite (default: figure)",
+    )
 
     # prep-ligands
     prep_ligands = subparsers.add_parser(
@@ -921,6 +939,37 @@ def cmd_figures(args) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if getattr(args, "composite", False):
+        try:
+            composite = figures_mod.render_composite(
+                args.run,
+                keys,
+                out_dir=args.out_dir,
+                fmt=args.figure_format,
+                dpi=args.dpi,
+                width=args.width,
+                transparent=args.transparent,
+                name=args.name,
+            )
+        except figures_mod.FigureError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        size = composite["bytes"] / 1024
+        detail = "vector" if composite["vector"] else f"{composite['dpi']} dpi"
+        letters = ", ".join(
+            f"{p['letter']}: {p['key']}" for p in composite["panels"]
+        )
+        print(
+            f"  {composite['path']}  "
+            f"({composite['width_mm']:.0f} x {composite['height_mm']:.0f} mm, "
+            f"{detail}, {size:.0f} kB)"
+        )
+        print(f"  panels  {letters}")
+        print(f"  caption {composite['caption']}")
+        for note in composite["notes"]:
+            print(f"  {note}", file=sys.stderr)
+        return 1 if composite["notes"] else 0
 
     try:
         results = figures_mod.render(
