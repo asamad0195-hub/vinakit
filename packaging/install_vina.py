@@ -33,6 +33,11 @@ from pathlib import Path
 #: without changing anything they can see.
 DEFAULT_VERSION = "1.2.5"
 
+#: Set by --allow-rosetta. A module-level flag rather than an argument
+#: threaded through, because asset_for_platform() is the one place that
+#: knows the platform and it is called from one place.
+ALLOW_ROSETTA = False
+
 RELEASE_URL = (
     "https://github.com/ccsb-scripps/AutoDock-Vina/releases/download/"
     "v{version}/{asset}"
@@ -45,9 +50,36 @@ def asset_for_platform(version: str) -> tuple[str, str]:
     machine = platform.machine().lower()
 
     if system == "Darwin":
-        # The release publishes one macOS build. On Apple silicon it runs
-        # under Rosetta 2, which is installed on essentially every such
-        # machine; if it is not, macOS prompts for it on first launch.
+        if machine in {"arm64", "aarch64"} and not ALLOW_ROSETTA:
+            # Refused, not quietly installed.
+            #
+            # The GitHub release publishes one macOS build and it is
+            # x86_64, so on Apple silicon it can only run under Rosetta 2.
+            # Apple has said Rosetta stays through macOS 27 and that
+            # general-purpose translation ends with macOS 28, after which
+            # only a subset for old games remains. Installing an
+            # x86_64 binary here would work today and stop working on an OS
+            # update, which is the worst failure to hand someone: it does
+            # not look like a problem until the day it does.
+            #
+            # conda-forge builds Vina natively for osx-arm64 -- the CLI
+            # binary and the Python bindings, both real arm64 Mach-O --
+            # so there is a correct answer to point at rather than a
+            # trade-off to explain.
+            raise SystemExit(
+                "This is Apple silicon, and the only published macOS build "
+                "of Vina is x86_64, which needs Rosetta 2.\n"
+                "\n"
+                "Apple ends general-purpose Rosetta with macOS 28, so a "
+                "binary installed that way would stop working on an OS "
+                "update. Install the native arm64 build instead:\n"
+                "\n"
+                "    conda install -c conda-forge vina\n"
+                "\n"
+                "That gives a real arm64 `vina` executable and the Python "
+                "bindings, and needs no Rosetta. If you want the x86_64 "
+                "binary anyway, re-run with --allow-rosetta."
+            )
         return f"vina_{version}_mac_x86_64", "vina"
     if system == "Linux":
         if machine not in {"x86_64", "amd64"}:
@@ -112,7 +144,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="where to install (default: this interpreter's scripts directory)",
     )
+    parser.add_argument(
+        "--allow-rosetta",
+        action="store_true",
+        help="on Apple silicon, install the x86_64 binary anyway; it needs "
+             "Rosetta 2, which Apple retires with macOS 28",
+    )
     args = parser.parse_args(argv)
+
+    global ALLOW_ROSETTA
+    ALLOW_ROSETTA = args.allow_rosetta
 
     asset, local_name = asset_for_platform(args.version)
     destination = (args.dest or default_destination()).expanduser() / local_name

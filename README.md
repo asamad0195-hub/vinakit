@@ -106,9 +106,17 @@ local environment. Open Babel's Python bindings are likewise a conda or
 Homebrew package rather than a pip one.
 
 Vina is installed separately because the conda-forge package covers macOS
-and Linux but not Windows; `packaging/install_vina.py` fetches the official
-release binary for whichever platform you are on. On Apple silicon it runs
-under Rosetta 2 — there is no native arm64 release.
+and Linux but not Windows. Use `conda install -c conda-forge vina` where it
+exists, and `packaging/install_vina.py` on Windows, which fetches the
+official release binary.
+
+**On Apple silicon, use conda.** The AutoDock Vina project publishes one
+macOS build and it is x86_64, so it can only run under Rosetta 2 — which
+Apple retires for general use with macOS 28. conda-forge builds Vina
+natively for `osx-arm64`, shipping both the executable and the Python
+bindings as real arm64 binaries. `install_vina.py` refuses to run there and
+says so, rather than installing something that works until an OS update
+breaks it; `--allow-rosetta` overrides it.
 
 MODELLER, used only for rebuilding short missing loops, needs a free
 academic licence key from <https://salilab.org/modeller/>. **It does not
@@ -456,9 +464,10 @@ a rigid receptor from one structure, and waters stripped unless kept.
 - **No pKa prediction.** PDB2PQR + PROPKA would be the right addition.
 - **No water retention logic.** Waters are stripped unless named explicitly;
   conserved bridging waters are a real part of many sites.
-- **Vina Python bindings unused on macOS arm64** — they need a Boost/SWIG
-  build that generally fails. The binary is equally correct, just with
-  per-job process overhead.
+- **Vina Python bindings often unavailable via pip** — they need a
+  Boost/SWIG build that frequently fails. conda-forge ships them prebuilt
+  on macOS (arm64 included) and Linux. The binary is equally correct, just
+  with per-job process overhead.
 - **Meeko receptor preparation is strict.** Cofactors without a chemical
   template must be supplied one, stripped, or routed through
   `--pdbqt-backend obabel`.

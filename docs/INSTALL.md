@@ -41,8 +41,14 @@ conda env create -f environment.yml      # or: mamba env create -f environment.y
 conda activate vinakit
 
 pip install -e ".[app,analysis]"
-python packaging/install_vina.py         # AutoDock Vina itself, see below
 vinakit doctor
+```
+
+Then install AutoDock Vina for your platform — one line, see below:
+
+```bash
+conda install -c conda-forge vina        # macOS and Linux
+python packaging/install_vina.py         # Windows
 ```
 
 Then:
@@ -53,27 +59,51 @@ vinakit app
 
 ### Why Vina is installed separately
 
-The conda-forge `autodock-vina` package covers macOS and Linux but not
-Windows, so listing it in `environment.yml` would work on two platforms and
-fail on the third with an opaque solver error. `packaging/install_vina.py`
-takes the official release binary for whichever platform you are on and
-puts it beside your Python, which is where the app looks.
+conda-forge's `vina` package covers macOS and Linux but not Windows, so
+listing it in `environment.yml` would work on two platforms and fail on the
+third with an opaque solver error. `packaging/install_vina.py` takes the
+official release binary for whichever platform you are on and puts it
+beside your Python, which is where the app looks.
 
-If you would rather use a package manager:
+Prefer the conda package where it exists. It ships both the `vina`
+executable and the Python bindings, and on Apple silicon it is the only
+route that is not on a clock — see below.
+
+### Apple silicon
+
+**Use conda, not the release binary.**
 
 ```bash
-conda install -c conda-forge autodock-vina   # macOS, Linux
-brew install autodock-vina                   # macOS
+conda install -c conda-forge vina
 ```
 
-On Windows, either run the script above or download `vina_1.2.5_win.exe`
-from the [AutoDock Vina
-releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases) and put
-it on your `PATH`.
+The AutoDock Vina project publishes one macOS build and it is x86_64, so on
+an M-series Mac it can only run under Rosetta 2. Apple has said Rosetta
+remains through macOS 27 and that general-purpose translation ends with
+macOS 28, after which only a subset for old, unmaintained games survives.
+A Rosetta-dependent install therefore works today and breaks on an OS
+update — the worst kind of failure, because nothing looks wrong until the
+day it does.
 
-**Apple silicon:** the project publishes one macOS build, for x86_64. It
-runs under Rosetta 2, which macOS offers to install the first time you need
-it. There is no native arm64 release.
+conda-forge builds Vina natively for `osx-arm64`: both `bin/vina` and the
+Python bindings are genuine arm64 Mach-O binaries, currently up to 1.2.7,
+with builds for Python 3.9 through 3.14. No Rosetta, no deadline.
+
+`packaging/install_vina.py` refuses to run on Apple silicon for this reason
+and prints the conda command instead. If you want the x86_64 binary
+regardless — to reproduce an old result exactly, say — pass
+`--allow-rosetta`.
+
+### Other package managers
+
+```bash
+brew install autodock-vina               # macOS
+```
+
+On Windows, either run `python packaging/install_vina.py` or download
+`vina_1.2.5_win.exe` from the [AutoDock Vina
+releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases) and put
+it on your `PATH`. conda-forge has no Windows build of Vina.
 
 ---
 

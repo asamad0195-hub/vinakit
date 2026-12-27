@@ -17,11 +17,23 @@
 #
 #     mamba env create -f environment.yml
 #
-# AutoDock Vina itself is NOT listed here. The conda-forge package covers
+# AutoDock Vina itself is NOT listed here. conda-forge's `vina` covers
 # macOS and Linux but not Windows, so installing it from this file would
 # work on two platforms and fail on the third with an unhelpful solver
-# error. It is installed separately, per platform, as the README describes;
-# `vinakit doctor` reports whether it was found.
+# error. Install it in a second step instead:
+#
+#     conda install -c conda-forge vina      # macOS and Linux
+#     python packaging/install_vina.py       # Windows
+#
+# Prefer the conda package wherever it exists: it ships the `vina`
+# executable and the Python bindings together, and it is built natively
+# for osx-arm64. The project's own macOS release is x86_64 only, so on
+# Apple silicon it runs under Rosetta 2, which Apple retires for general
+# use with macOS 28 -- an install that works now and breaks on an OS
+# update. The python=3.12 pin below matches an available vina build on
+# both linux-64 and osx-arm64, so that second step solves cleanly.
+#
+# `vinakit doctor` reports whether Vina was found, either way.
 
 name: vinakit
 

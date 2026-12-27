@@ -215,12 +215,13 @@ _add(
         required=False,
         probe=_probe_vina_binary,
         install=(
-            "brew install autodock-vina   # or download from "
-            "https://github.com/ccsb-scripps/AutoDock-Vina/releases"
+            "conda install -c conda-forge vina   # or, on Windows, "
+            "python packaging/install_vina.py"
         ),
-        note="Either the binary or the Python bindings are needed; "
-        "the binary is preferred on macOS arm64 because the bindings "
-        "require a Boost/SWIG build.",
+        note="Either the binary or the Python bindings are needed. On "
+        "Apple silicon install it from conda-forge, which builds natively "
+        "for arm64: the project's own macOS release is x86_64 and needs "
+        "Rosetta 2, which Apple retires for general use with macOS 28.",
     )
 )
 
@@ -231,8 +232,13 @@ _add(
         module="vina",
         purpose="Docking engine, in-process (avoids subprocess overhead)",
         required=False,
-        install=f"{_PIP} vina   # needs Boost + SWIG; often fails on macOS arm64",
-        note="Optional. The binary path is used when these are absent.",
+        install=(
+            "conda install -c conda-forge vina   # prebuilt, arm64 included; "
+            f"{_PIP} vina needs Boost + SWIG and often fails"
+        ),
+        note="Optional. The binary path is used when these are absent. The "
+        "conda-forge package ships both, so installing it covers this entry "
+        "and the one above.",
     )
 )
 
