@@ -20,7 +20,7 @@ import { saveText } from '../save.js'
  * interaction are missing from the picture rather than absent from the
  * pose. A clean-looking diagram with no caption would imply a complete one.
  */
-export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
+export default function Diagram2D({ runId, ligand, pose = 1, onResidues, onLines }) {
   const [state, setState] = useState({ status: 'idle' })
   const [theme, setTheme] = useState('dark')
   // How residues are chosen: the interactions ProLIF typed, or everything
@@ -69,6 +69,9 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
         // The 3D view highlights the same residues, so hand them up rather
         // than have it ask the server for the contacts all over again.
         if (onResidues) onResidues(data.residues || [])
+        // The 3D view draws a dashed line for each of these, so both views
+        // show the same contacts under the same filter.
+        if (onLines) onLines(data.lines || [])
       })
       .catch((error) => !cancelled && setState({ status: 'error', error: error.message }))
     return () => {

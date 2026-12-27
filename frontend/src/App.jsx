@@ -691,6 +691,9 @@ function ResultsPage(props) {
   // The 2D map already works out which residues the pose touches, so the
   // 3D view borrows them rather than asking the server a second time.
   const [contactResidues, setContactResidues] = useState([])
+  // The measured atom pairs behind those contacts, drawn in 3D as dashed
+  // lines the way a PyMOL distance object is.
+  const [contactLines, setContactLines] = useState([])
 
   if (loading) return <Spinner label="Opening run" />
   if (error) return <Note tone="bad">{error}</Note>
@@ -728,6 +731,7 @@ function ResultsPage(props) {
           crystalPath={structures?.crystal_ligand?.path}
           box={structures?.box}
           highlightResidues={contactResidues}
+          interactionLines={contactLines}
         />
 
         <div className="flex min-h-0 flex-col gap-2">
@@ -775,6 +779,7 @@ function ResultsPage(props) {
                 ligand={selectedPoses?.ligand || selected}
                 pose={shownModes[0] || 1}
                 onResidues={setContactResidues}
+                onLines={setContactLines}
               />
             )}
           </Panel>

@@ -51,6 +51,7 @@ export default function Viewer3D({
   crystalPath,
   box,
   highlightResidues = [],
+  interactionLines = [],
   title = 'structure',
   emptyHint = 'Run a screen, or open a previous run, to inspect its poses here.',
   compact = false,
@@ -79,13 +80,16 @@ export default function Viewer3D({
   // contents instead breaks that cycle.
   const posesKey = JSON.stringify(poses.map((p) => [p.path, p.label]))
   const residuesKey = JSON.stringify(highlightResidues)
+  const linesKey = JSON.stringify(
+    interactionLines.map((l) => [l.residue, l.kind, l.distance]),
+  )
   const boxKey = JSON.stringify(box || null)
   const styleKey = JSON.stringify(style)
 
   const scene = useMemo(
-    () => ({ receptorPath, poses, crystalPath, box, highlightResidues }),
+    () => ({ receptorPath, poses, crystalPath, box, highlightResidues, interactionLines }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [receptorPath, posesKey, crystalPath, boxKey, residuesKey],
+    [receptorPath, posesKey, crystalPath, boxKey, residuesKey, linesKey],
   )
 
   useEffect(() => {
@@ -276,6 +280,10 @@ export default function Viewer3D({
           {highlightResidues.length > 0 &&
             toggle(style.showContacts, 'Contacts', () =>
               set({ showContacts: !style.showContacts }),
+            )}
+          {interactionLines.length > 0 &&
+            toggle(style.showInteractions, 'Interactions', () =>
+              set({ showInteractions: !style.showInteractions }),
             )}
           {box && toggle(style.showBox, 'Search box', () => set({ showBox: !style.showBox }))}
           {crystalPath &&
@@ -540,6 +548,20 @@ function StylePanel({ style, set, poseCount, onClose, onReset }) {
         hint="Shown when a pose touches 16 or fewer"
         checked={style.labelResidues}
         onChange={(labelResidues) => set({ labelResidues })}
+      />
+      <Checkbox
+        label="Interaction distances"
+        hint="The measured length of each dashed line, in angstroms"
+        checked={style.labelDistances}
+        onChange={(labelDistances) => set({ labelDistances })}
+      />
+      <Slider
+        label="Interaction line weight"
+        value={style.interactionWidth}
+        onChange={(interactionWidth) => set({ interactionWidth })}
+        min={0.03}
+        max={0.22}
+        step={0.01}
       />
 
       <Field label="Background">

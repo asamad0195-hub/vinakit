@@ -70,6 +70,9 @@ export const DEFAULT_STYLE = {
   showContacts: true,
   contactScheme: 'cyanCarbon',
   labelResidues: true,
+  showInteractions: true,
+  labelDistances: true,
+  interactionWidth: 0.12,
   outline: true,
   outlineWidth: 0.08,
   cartoonThickness: 0.4,
@@ -111,7 +114,14 @@ function cartoonSpec(style) {
  * exporter needs to set the camera first.
  */
 export async function drawScene(viewer, scene, style, { isCancelled = () => false } = {}) {
-  const { receptorPath, poses = [], crystalPath, box, highlightResidues = [] } = scene
+  const {
+    receptorPath,
+    poses = [],
+    crystalPath,
+    box,
+    highlightResidues = [],
+    interactionLines = [],
+  } = scene
   const palette = BACKGROUNDS[style.background] || BACKGROUNDS.dark
 
   viewer.clear()
@@ -195,6 +205,48 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
               showBackground: true,
             },
           )
+        }
+      }
+    }
+
+    // One dashed line per detected interaction, between the atom pair
+    // the measurement was taken on, in the colour the 2D map draws that
+    // type. This is the equivalent of a PyMOL distance object: the point
+    // of it is that the line is measured rather than decorative, so the
+    // distance is on it.
+    if (style.showInteractions && interactionLines.length) {
+      for (const line of interactionLines) {
+        const from = line.ligand
+        const to = line.receptor
+        if (!Array.isArray(from) || !Array.isArray(to)) continue
+        const start = { x: from[0], y: from[1], z: from[2] }
+        const end = { x: to[0], y: to[1], z: to[2] }
+        viewer.addCylinder({
+          start,
+          end,
+          radius: style.interactionWidth || 0.12,
+          color: line.colour || '#94a3b8',
+          dashed: true,
+          dashLength: 0.28,
+          gapLength: 0.2,
+          fromCap: 1,
+          toCap: 1,
+        })
+        if (style.labelDistances && interactionLines.length <= LABEL_LIMIT) {
+          viewer.addLabel(`${line.distance}`, {
+            position: {
+              x: (start.x + end.x) / 2,
+              y: (start.y + end.y) / 2,
+              z: (start.z + end.z) / 2,
+            },
+            font: 'IBM Plex Mono',
+            fontSize: 8,
+            fontColor: line.colour || palette.labelInk,
+            backgroundColor: palette.labelBg,
+            backgroundOpacity: 0.4,
+            showBackground: true,
+            alignment: 'center',
+          })
         }
       }
     }

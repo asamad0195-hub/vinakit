@@ -1198,6 +1198,10 @@ def create_app(workspace: Optional[Path] = None):
 
         wanted = [part.strip() for part in kinds.split(",") if part.strip()]
 
+        # The atom each interaction runs from, so a spoke starts on the
+        # ligand atom involved instead of on the molecule's outline.
+        anchors = _interaction_anchors(directory, sdf, by_residue)
+
         rendered = depict_mod.render(
             sdf,
             by_residue,
@@ -1205,6 +1209,7 @@ def create_app(workspace: Optional[Path] = None):
             display_names=_residue_names(directory),
             include_vdw=include_vdw,
             kinds=wanted or None,
+            anchors=anchors,
             theme=theme if theme in depict_mod.THEMES else "dark",
             width=width,
             height=height,
@@ -1218,6 +1223,32 @@ def create_app(workspace: Optional[Path] = None):
         payload["nearest"] = near
         payload["available"] = available
         payload["kinds"] = wanted or None
+
+        # The geometry behind the contacts that were actually drawn, for
+        # the 3D view. Filtered to the same residues and types as the
+        # figure, so one control governs both and they cannot disagree.
+        shown = set(rendered.residues)
+        names = _residue_names(directory)
+        lines = []
+        for entry in anchors:
+            if entry["residue"] not in shown:
+                continue
+            kind = entry["kind"]
+            if wanted:
+                if kind not in wanted:
+                    continue
+            elif kind != "proximity" and not include_vdw and kind in depict_mod.NOISY_INTERACTIONS:
+                continue
+            style = depict_mod.INTERACTION_STYLE.get(kind, {})
+            lines.append(
+                {
+                    **entry,
+                    "label": depict_mod._residue_display(entry["residue"], names),
+                    "colour": style.get("colour", "#94a3b8"),
+                    "type_label": style.get("label", kind),
+                }
+            )
+        payload["lines"] = lines
         payload["labels"] = {
             kind: style.get("label", kind)
             for kind, style in depict_mod.INTERACTION_STYLE.items()
@@ -1554,6 +1585,154 @@ def _residues_within(
         if best is not None:
             near[residue.label] = round(best**0.5, 2)
     return near
+
+
+#: Which ligand and receptor elements an interaction of each type can
+#: plausibly run between. ProLIF reports that a residue makes a given
+#: interaction, not which pair of atoms satisfied the criterion, so the
+#: pair is recovered here by taking the closest approach between the atoms
+#: that type of interaction is even capable of using. For a hydrogen bond
+#: or a salt bridge that recovers the donor-acceptor pair; for a
+#: hydrophobic contact, the carbons in contact. It is a reconstruction, and
+#: the figures that use it say so.
+INTERACTION_ATOMS: dict[str, tuple[set[str], set[str]]] = {
+    "hbond_donor": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "hbond_acceptor": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "waterbridge": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "cationic": ({"N", "O"}, {"N", "O"}),
+    "anionic": ({"N", "O"}, {"N", "O"}),
+    "hydrophobic": ({"C", "S", "F", "CL", "BR", "I"}, {"C", "S"}),
+    "pistacking": ({"C", "N"}, {"C", "N"}),
+    "pication": ({"C", "N"}, {"C", "N", "O"}),
+    "halogenbond": ({"F", "CL", "BR", "I"}, {"N", "O", "S"}),
+    "metal": ({"N", "O", "S"}, set()),
+}
+
+
+def _ligand_heavy_atoms(sdf: Path) -> list[tuple[str, tuple[float, float, float]]]:
+    """Heavy atoms of a pose as (element, xyz), in the order RDKit draws them.
+
+    The order matters: the 2D diagram anchors each spoke on an atom by
+    index, and those indices come from the molecule with hydrogens removed.
+    Reading the SDF by hand in the same way keeps one index space for the
+    drawing and the geometry. RDKit is not used because a pose it refuses
+    to sanitise should still be measurable.
+    """
+    atoms: list[tuple[str, tuple[float, float, float]]] = []
+    try:
+        lines = sdf.read_text().splitlines()
+    except OSError:
+        return atoms
+    if len(lines) < 4:
+        return atoms
+    try:
+        n_atoms = int(lines[3][0:3])
+    except (ValueError, IndexError):
+        return atoms
+    for raw in lines[4 : 4 + n_atoms]:
+        parts = raw.split()
+        if len(parts) < 4:
+            continue
+        element = parts[3]
+        if element == "H":
+            continue
+        try:
+            atoms.append((element.upper(), (float(parts[0]), float(parts[1]), float(parts[2]))))
+        except ValueError:
+            continue
+    return atoms
+
+
+def _receptor_source(directory: Path) -> Optional[Path]:
+    """The protonated receptor a run's interactions were computed against."""
+    folder = directory / "receptor"
+    for name in ("receptor_h_ordered.pdb", "receptor_clean.pdb", "receptor_h.pdb"):
+        if (folder / name).exists():
+            return folder / name
+    return None
+
+
+def _interaction_anchors(
+    directory: Path,
+    sdf: Path,
+    by_residue: dict[str, set[str]] | dict[str, list[str]],
+) -> list[dict[str, Any]]:
+    """The atom pair behind each detected interaction, with its distance.
+
+    One entry per residue and interaction type: the closest approach
+    between atoms that type of interaction could run between. This is what
+    lets the 3D view draw a measured dashed line instead of a decorative
+    one, and what lets the 2D map start its spoke on the ligand atom
+    involved rather than somewhere on the molecule's outline.
+    """
+    ligand_atoms = _ligand_heavy_atoms(sdf)
+    source = _receptor_source(directory)
+    if not ligand_atoms or source is None or not by_residue:
+        return []
+
+    try:
+        from ..pdbio import load_structure as _load
+
+        residues = {r.label: r for r in _load(source).polymer_residues(1)}
+    except Exception:
+        return []
+
+    anchors: list[dict[str, Any]] = []
+    for label in sorted(by_residue):
+        residue = residues.get(label)
+        if residue is None:
+            continue
+        heavy = [a for a in residue.atoms if not getattr(a, "is_hydrogen", False)]
+        if not heavy:
+            continue
+        for kind in sorted(by_residue[label]):
+            lig_ok, rec_ok = INTERACTION_ATOMS.get(kind, (set(), set()))
+
+            best = None
+            for index, (element, point) in enumerate(ligand_atoms):
+                if lig_ok and element not in lig_ok:
+                    continue
+                for atom in heavy:
+                    other = (atom.element or atom.name[:1]).strip().upper()
+                    if rec_ok and other not in rec_ok:
+                        continue
+                    d2 = (
+                        (point[0] - atom.x) ** 2
+                        + (point[1] - atom.y) ** 2
+                        + (point[2] - atom.z) ** 2
+                    )
+                    if best is None or d2 < best[0]:
+                        best = (d2, index, point, atom)
+
+            if best is None:
+                # No atom pair of the right elements: fall back to the
+                # closest heavy atoms of any kind rather than dropping the
+                # interaction, which would quietly lose a real contact.
+                for index, (_element, point) in enumerate(ligand_atoms):
+                    for atom in heavy:
+                        d2 = (
+                            (point[0] - atom.x) ** 2
+                            + (point[1] - atom.y) ** 2
+                            + (point[2] - atom.z) ** 2
+                        )
+                        if best is None or d2 < best[0]:
+                            best = (d2, index, point, atom)
+            if best is None:
+                continue
+
+            d2, index, point, atom = best
+            anchors.append(
+                {
+                    "residue": label,
+                    "kind": kind,
+                    "atom_index": index,
+                    "ligand": [round(c, 3) for c in point],
+                    "receptor": [round(atom.x, 3), round(atom.y, 3), round(atom.z, 3)],
+                    "receptor_atom": atom.name.strip(),
+                    "distance": round(d2 ** 0.5, 2),
+                }
+            )
+    return anchors
 
 
 def _residue_names(directory: Path) -> dict[str, str]:

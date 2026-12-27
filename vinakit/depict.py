@@ -51,7 +51,7 @@ log = get_logger("depict")
 INTERACTION_STYLE: dict[str, dict[str, str]] = {
     "hbond_donor": {"colour": "#2563eb", "dash": "6 3", "label": "H-bond (ligand donor)"},
     "hbond_acceptor": {"colour": "#0891b2", "dash": "6 3", "label": "H-bond (ligand acceptor)"},
-    "hydrophobic": {"colour": "#b45309", "dash": "1 4", "label": "Hydrophobic"},
+    "hydrophobic": {"colour": "#b45309", "dash": "1 4", "label": "Hydrophobic contact"},
     "pistacking": {"colour": "#7c3aed", "dash": "8 4", "label": "pi-stacking"},
     "pication": {"colour": "#9333ea", "dash": "8 4", "label": "pi-cation"},
     "cationic": {"colour": "#dc2626", "dash": "4 2", "label": "Ionic (ligand cation)"},
@@ -297,6 +297,7 @@ def render(
     height: int = 560,
     include_vdw: bool = False,
     kinds: Optional[Iterable[str]] = None,
+    anchors: Optional[list[dict]] = None,
     backend_notes: Optional[list[str]] = None,
     theme: str = "dark",
     display_names: Optional[dict[str, str]] = None,
@@ -383,6 +384,15 @@ def render(
         diagram.error = f"2D depiction failed: {exc}"
         return diagram
 
+    # Which ligand atom each interaction runs from, so a spoke can start
+    # on the atom rather than on the molecule's outline.
+    atom_for: dict[tuple[str, str], int] = {}
+    for entry in anchors or []:
+        try:
+            atom_for[(str(entry["residue"]), str(entry["kind"]))] = int(entry["atom_index"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
     diagram.svg = _compose(
         inner,
         cleaned,
@@ -392,6 +402,7 @@ def render(
         theme=theme,
         positions=positions,
         display_names=display_names,
+        atom_for=atom_for,
     )
     diagram.caption = _caption(
         cleaned,
@@ -416,6 +427,7 @@ def _compose(
     theme: str = "dark",
     positions: Optional[dict[int, tuple[float, float]]] = None,
     display_names: Optional[dict[str, str]] = None,
+    atom_for: Optional[dict[tuple[str, str], int]] = None,
 ) -> str:
     """Place the residue ring around the molecule and join them with spokes."""
     palette = THEMES.get(theme, THEMES["dark"])
@@ -456,6 +468,39 @@ def _compose(
     labels = sorted(by_residue)
     count = len(labels)
 
+    def anchor_of(label: str) -> Optional[tuple[float, float]]:
+        """Where on the drawing this residue's interaction starts."""
+        for kind in by_residue[label]:
+            index = (atom_for or {}).get((label, kind))
+            if index is not None and positions and index in positions:
+                ax, ay = positions[index]
+                return (
+                    centre_x + (ax - centre_x) * molecule_scale,
+                    centre_y + (ay - centre_y) * molecule_scale,
+                )
+        return None
+
+    # Where each node goes.
+    #
+    # Outward from the atom its interaction runs from, along the line away
+    # from the middle of the drawing. Nodes used to be spread evenly around
+    # a ring in alphabetical order, which put a residue anywhere at all
+    # relative to the atom it touches: once the spoke ran the whole way to
+    # the ligand instead of stopping at the outline, those lines were drawn
+    # straight across the structure. Going out along the anchor's own
+    # radius keeps every line clear of the molecule, and it is how both
+    # Maestro and Discovery Studio place a residue -- on the side of the
+    # ligand it actually contacts.
+    order = sorted(
+        labels,
+        key=lambda item: (
+            math.atan2(
+                (anchor_of(item) or (ring_cx, ring_cy - 1.0))[1] - ring_cy,
+                (anchor_of(item) or (ring_cx, ring_cy - 1.0))[0] - ring_cx,
+            )
+        ),
+    )
+
     spokes: list[str] = []
     chips: list[str] = []
     chip_rects: list[tuple[float, float, float, float]] = []
@@ -464,13 +509,7 @@ def _compose(
         (mol_x0, mol_y0, mol_x1, mol_y1)
     ]
 
-    for index, label in enumerate(labels):
-        # Start at the top and go clockwise; offset by half a step so that an
-        # even count does not put two chips exactly on the vertical axis,
-        # where they would collide with the molecule's tallest extent.
-        angle = (2 * math.pi * index / max(count, 1)) - math.pi / 2
-        ca, sa = math.cos(angle), math.sin(angle)
-
+    for position, label in enumerate(order):
         kinds = by_residue[label]
         primary = kinds[0]
         style = INTERACTION_STYLE.get(primary, INTERACTION_STYLE["vdwcontact"])
@@ -478,47 +517,23 @@ def _compose(
         text = _residue_display(label, display_names)
         chip_w = 8.0 * len(text) + 20
 
-        # Walk out along the ray to where it leaves the molecule's box, so
-        # chips hug the drawing's outline instead of sitting on an ellipse
-        # that leaves them stranded off the empty corners. How much further
-        # the chip needs depends on how much of itself it presents to the
-        # ray: a wide chip due east needs more clearance than one due north.
-        if drawn_atoms:
-            # Where the ray leaves the drawing. A box corner is mostly empty
-            # and a supporting line touches the outline at a single point
-            # that can be well off to one side, so both left spokes floating
-            # in blank space. Treating each atom as a small disc and taking
-            # the last crossing puts the spoke's root on the structure.
-            along: list[float] = []
-            nearest: tuple[float, float] | None = None
-            for px, py in drawn_atoms:
-                dx, dy = px - ring_cx, py - ring_cy
-                reach = dx * ca + dy * sa
-                perp = abs(dx * sa - dy * ca)
-                if perp <= atom_pad:
-                    along.append(reach + math.sqrt(atom_pad**2 - perp**2))
-                if nearest is None or perp < nearest[0]:
-                    nearest = (perp, reach)
-            if along:
-                edge = max(along)
-            else:
-                # The ray threads a gap and touches nothing; start it at the
-                # atom it passes closest to rather than out in the margin.
-                edge = (nearest[1] if nearest else 0.0) + atom_pad
-        else:
-            edge = min(
-                half_w / abs(ca) if abs(ca) > 1e-6 else math.inf,
-                half_h / abs(sa) if abs(sa) > 1e-6 else math.inf,
+        root = anchor_of(label)
+        if root is None:
+            # No atom-level geometry: fall back to a point on the ring, so
+            # the node still has somewhere sensible to go.
+            spare = (2 * math.pi * position / max(count, 1)) - math.pi / 2
+            root = (
+                ring_cx + half_w * math.cos(spare),
+                ring_cy + half_h * math.sin(spare),
             )
-        clearance = abs(ca) * chip_w / 2.0 + abs(sa) * 13.0 + 34.0
 
-        # A ray that leaves the structure through an interior gap can put the
-        # chip back down on top of a bond, and neighbouring rays can land two
-        # labels on each other. Walk it out until the chip sits on clear
-        # canvas and clear of the chips already placed.
-        reach = edge + clearance
-        for _ in range(80):
-            cx_, cy_ = ring_cx + reach * ca, ring_cy + reach * sa
+        base_x, base_y = root[0] - ring_cx, root[1] - ring_cy
+        if abs(base_x) < 1e-6 and abs(base_y) < 1e-6:
+            base_x, base_y = 0.0, -1.0
+        base_angle = math.atan2(base_y, base_x)
+
+        def clear_at(cx_: float, cy_: float) -> bool:
+            """Is a node centred here off the structure and off its neighbours?"""
             left, right = cx_ - chip_w / 2.0, cx_ + chip_w / 2.0
             on_structure = any(
                 abs(px - cx_) < chip_w / 2.0 + 9.0 and abs(py - cy_) < 22.0
@@ -531,17 +546,51 @@ def _compose(
                 and cy_ + 13.0 > other[1] - 8.0
                 for other in chip_rects
             )
-            if not (on_structure or on_chip):
+            return not (on_structure or on_chip)
+
+        # How far out the node has to start: past the molecule's own extent
+        # along this direction, plus half of however much of itself the node
+        # presents to the line.
+        ca, sa = math.cos(base_angle), math.sin(base_angle)
+        reach_from_centre = math.hypot(base_x, base_y)
+        edge = reach_from_centre
+        for px, py in drawn_atoms:
+            dx, dy = px - ring_cx, py - ring_cy
+            along = dx * ca + dy * sa
+            perp = abs(dx * sa - dy * ca)
+            if perp <= atom_pad and along > edge:
+                edge = along + math.sqrt(atom_pad**2 - perp**2)
+
+        # Try straight out first, then fan to either side: two residues
+        # contacting the same atom want the same direction, and stacking
+        # them along one radius puts the near node on the far node's line.
+        x = y = None
+        for turn in (0, 1, -1, 2, -2, 3, -3, 4, -4):
+            angle = base_angle + math.radians(11.0) * turn
+            ca, sa = math.cos(angle), math.sin(angle)
+            clearance = abs(ca) * chip_w / 2.0 + abs(sa) * 13.0 + 30.0
+            reach = edge + clearance
+            for _ in range(26):
+                cx_, cy_ = ring_cx + reach * ca, ring_cy + reach * sa
+                if clear_at(cx_, cy_):
+                    x, y = cx_, cy_
+                    break
+                reach += 9.0
+            if x is not None:
                 break
-            reach += 9.0
+        if x is None:
+            ca, sa = math.cos(base_angle), math.sin(base_angle)
+            reach = edge + chip_w / 2.0 + 40.0
+            x, y = ring_cx + reach * ca, ring_cy + reach * sa
 
-        x, y = ring_cx + reach * ca, ring_cy + reach * sa
-
-        # Spoke runs from the edge of the structure to the edge of the chip,
-        # so its length reads as "nearby" rather than as a distance.
-        sx, sy = ring_cx + (edge + 6.0) * ca, ring_cy + (edge + 6.0) * sa
-        stop = reach - abs(ca) * chip_w / 2.0 - abs(sa) * 15.0 - 5.0
-        ex, ey = ring_cx + stop * ca, ring_cy + stop * sa
+        # The line starts on the ligand atom and runs unbroken to the node,
+        # clear of the atom's own element label at one end and stopping on
+        # the node's edge at the other.
+        vx, vy = x - root[0], y - root[1]
+        span = math.hypot(vx, vy) or 1.0
+        sx = root[0] + vx / span * 9.0
+        sy = root[1] + vy / span * 9.0
+        ex, ey = _box_entry(sx, sy, x, y, chip_w / 2.0 + 2.0, 15.0)
 
         spokes.append(
             f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" '
@@ -682,6 +731,31 @@ def _compose(
         f"{title}"
         f"</svg>"
     )
+
+
+def _box_entry(
+    x0: float, y0: float, cx: float, cy: float, half_w: float, half_h: float
+) -> tuple[float, float]:
+    """Where the segment from (x0, y0) to a box's centre meets the box.
+
+    The spoke has to stop on the node's edge rather than at a fixed
+    distance along a ray: a node pushed sideways to avoid a neighbour is no
+    longer on the ray the spoke was aimed down, and a spoke that stopped
+    short of it ended in mid-air.
+    """
+    dx, dy = cx - x0, cy - y0
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return cx, cy
+    # Walk the segment from the start towards the centre. The point is
+    # inside the box once BOTH faces have been crossed, so the entry is the
+    # later of the two crossings, not the earlier one.
+    entry = 0.0
+    if abs(dx) > 1e-9:
+        entry = max(entry, 1.0 - half_w / abs(dx))
+    if abs(dy) > 1e-9:
+        entry = max(entry, 1.0 - half_h / abs(dy))
+    entry = min(entry, 1.0)
+    return x0 + dx * entry, y0 + dy * entry
 
 
 def _caption(
