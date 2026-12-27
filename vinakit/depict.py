@@ -202,6 +202,69 @@ def _ligand_svg(
     return svg[start:end], positions
 
 
+# Residue classes, for colouring the chips.
+#
+# Schrodinger's Ligand Interaction Diagram colours each residue by its
+# property rather than giving every residue the same chip, which is what
+# lets a reader see at a glance whether a pocket is hydrophobic or charged.
+# That idea is worth having; the colours are not theirs. Their legend is
+# published as an image and the documentation does not state the values, so
+# these are chosen here to stay distinguishable on both canvases and to
+# keep the conventional warm/cool split for charge.
+RESIDUE_CLASSES: dict[str, str] = {}
+for _names, _kind in (
+    (("ARG", "LYS", "HIS", "HIE", "HID", "HIP", "HSD", "HSE"), "positive"),
+    (("ASP", "GLU", "ASH", "GLH"), "negative"),
+    (("SER", "THR", "ASN", "GLN", "CYS", "CYX", "TYR"), "polar"),
+    (("ALA", "VAL", "LEU", "ILE", "MET", "PHE", "TRP", "PRO"), "hydrophobic"),
+    (("GLY",), "glycine"),
+    (("HOH", "WAT", "TIP3"), "water"),
+    (("ZN", "MG", "CA", "FE", "MN", "NA", "K", "CU", "CO", "NI"), "metal"),
+):
+    for _name in _names:
+        RESIDUE_CLASSES[_name] = _kind
+
+CLASS_LABELS = {
+    "positive": "Charged (+)",
+    "negative": "Charged (\u2212)",
+    "polar": "Polar",
+    "hydrophobic": "Hydrophobic",
+    "glycine": "Glycine",
+    "water": "Water",
+    "metal": "Metal",
+    "other": "Other",
+}
+
+CLASS_COLOURS = {
+    "dark": {
+        "positive": "#1e3a6b",
+        "negative": "#6b2130",
+        "polar": "#19485a",
+        "hydrophobic": "#4a4320",
+        "glycine": "#3a3f47",
+        "water": "#25424a",
+        "metal": "#4a3356",
+        "other": "#272b33",
+    },
+    "paper": {
+        "positive": "#dbe6fa",
+        "negative": "#fadbe1",
+        "polar": "#d7eef5",
+        "hydrophobic": "#f5edcf",
+        "glycine": "#ebedf0",
+        "water": "#dcf0f2",
+        "metal": "#ece0f5",
+        "other": "#f1f3f6",
+    },
+}
+
+
+def _residue_class(label: str, display_names: Optional[dict[str, str]]) -> str:
+    """Which property class a residue belongs to, or 'other' if unknown."""
+    name = (display_names or {}).get(label, "")
+    return RESIDUE_CLASSES.get(str(name).strip().upper(), "other")
+
+
 def _residue_display(
     label: str, display_names: Optional[dict[str, str]] = None
 ) -> str:
@@ -368,6 +431,7 @@ def _compose(
     spokes: list[str] = []
     chips: list[str] = []
     chip_rects: list[tuple[float, float, float, float]] = []
+    classes_present: dict[str, str] = {}
     drawn: list[tuple[float, float, float, float]] = [
         (mol_x0, mol_y0, mol_x1, mol_y1)
     ]
@@ -464,10 +528,19 @@ def _compose(
         tooltip = ", ".join(
             INTERACTION_STYLE.get(k, {}).get("label", k) for k in kinds
         )
+        klass = _residue_class(label, display_names)
+        class_fill = CLASS_COLOURS.get(theme, CLASS_COLOURS["dark"]).get(
+            klass, palette["chip_fill"]
+        )
+        if klass != "other":
+            classes_present[klass] = class_fill
+
         chips.append(
-            f'<g><title>{html.escape(f"{text}: {tooltip}")}</title>'
+            f'<g><title>'
+            f'{html.escape(f"{text} ({CLASS_LABELS[klass]}): {tooltip}")}'
+            f'</title>'
             f'<rect x="{anchor_x:.1f}" y="{y - 13:.1f}" width="{chip_w:.1f}" '
-            f'height="26" rx="13" fill="{palette["chip_fill"]}" fill-opacity="0.92" '
+            f'height="26" rx="13" fill="{class_fill}" fill-opacity="0.95" '
             f'stroke="{style["colour"]}" stroke-width="1.5" />'
             f'<text x="{x:.1f}" y="{y + 5:.1f}" text-anchor="middle" '
             f'font-family="ui-sans-serif, system-ui, sans-serif" '
@@ -498,13 +571,25 @@ def _compose(
     box_x1 = max(item[2] for item in drawn) + margin
     box_y1 = max(item[3] for item in drawn) + margin
 
+    class_rows = [
+        (CLASS_LABELS[name], colour)
+        for name, colour in sorted(classes_present.items())
+    ]
+
     legend_w = (
         48.0 + 8.0 * max((len(text) for text in legend_labels), default=0)
         if legend_labels
         else 0.0
     )
+    if class_rows:
+        legend_w = max(
+            legend_w, 44.0 + 8.0 * max(len(text) for text, _ in class_rows)
+        )
     title_w = 8.0 * len(ligand_name) + 12 if ligand_name else 0.0
-    header_h = max(len(legend_labels) * 20.0 + 14.0, 30.0 if ligand_name else 0.0)
+    header_h = max(
+        (len(legend_labels) + len(class_rows)) * 20.0 + 14.0,
+        30.0 if ligand_name else 0.0,
+    )
     box_y0 -= header_h
 
     # The legend and the title share the top band; widen the page if they
@@ -531,6 +616,19 @@ def _compose(
             f'font-family="ui-sans-serif, system-ui, '
             f'sans-serif" font-size="12" fill="{palette["legend_text"]}">'
             f'{html.escape(style.get("label", kind))}</text>'
+        )
+
+    for extra, (text, colour) in enumerate(class_rows):
+        y = box_y0 + 20.0 + (len(legend_labels) + extra) * 20.0
+        legend_items.append(
+            f'<rect x="{box_x0 + 12:.1f}" y="{y - 7:.1f}" width="26" '
+            f'height="13" rx="6.5" fill="{colour}" '
+            f'stroke="{palette["legend_text"]}" stroke-opacity="0.35" '
+            f'stroke-width="1" />'
+            f'<text x="{box_x0 + 48:.1f}" y="{y + 4:.1f}" '
+            f'font-family="ui-sans-serif, system-ui, '
+            f'sans-serif" font-size="12" fill="{palette["legend_text"]}">'
+            f'{html.escape(text)}</text>'
         )
 
     title = (

@@ -406,6 +406,31 @@ function StylePanel({ style, set, poseCount, onClose, onReset }) {
       />
       <Swatch label="Search box" value={style.boxColour} onChange={(boxColour) => set({ boxColour })} />
 
+      <Checkbox
+        label="Outlines"
+        hint="PyMOL's ray_trace_mode 1 — edges stay legible at print size"
+        checked={style.outline}
+        onChange={(outline) => set({ outline })}
+      />
+      {style.outline && (
+        <Slider
+          label="Outline weight"
+          value={style.outlineWidth}
+          onChange={(outlineWidth) => set({ outlineWidth })}
+          min={0.02}
+          max={0.2}
+          step={0.01}
+        />
+      )}
+      <Slider
+        label="Ribbon thickness"
+        value={style.cartoonThickness}
+        onChange={(cartoonThickness) => set({ cartoonThickness })}
+        min={0.1}
+        max={1}
+        step={0.05}
+      />
+
       <Field label="Contact residues">
         <Select
           value={style.contactScheme}

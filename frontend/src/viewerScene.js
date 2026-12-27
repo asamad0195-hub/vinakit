@@ -22,9 +22,27 @@ const MAX_LABELS = 12
 
 /** Canvas backgrounds. "paper" is what a journal wants; "dark" reads better on screen. */
 export const BACKGROUNDS = {
-  dark: { colour: '#16181c', label: 'Dark', labelInk: '#e9ecf0', labelBg: '#24282e' },
-  paper: { colour: '#ffffff', label: 'White', labelInk: '#16181c', labelBg: '#eef1f5' },
-  transparent: { colour: '#ffffff', label: 'Transparent', labelInk: '#16181c', labelBg: '#eef1f5' },
+  dark: {
+    colour: '#16181c',
+    label: 'Dark',
+    labelInk: '#e9ecf0',
+    labelBg: '#24282e',
+    outline: '#05070a',
+  },
+  paper: {
+    colour: '#ffffff',
+    label: 'White',
+    labelInk: '#16181c',
+    labelBg: '#eef1f5',
+    outline: '#000000',
+  },
+  transparent: {
+    colour: '#ffffff',
+    label: 'Transparent',
+    labelInk: '#16181c',
+    labelBg: '#eef1f5',
+    outline: '#000000',
+  },
 }
 
 /** Cartoon colouring. Solid is the only one that uses `colour`. */
@@ -52,6 +70,9 @@ export const DEFAULT_STYLE = {
   showContacts: true,
   contactScheme: 'cyanCarbon',
   labelResidues: true,
+  outline: true,
+  outlineWidth: 0.08,
+  cartoonThickness: 0.4,
 }
 
 // Structure text is fetched once per path and kept, so that changing a
@@ -66,7 +87,10 @@ export async function structureText(path, as) {
 }
 
 function cartoonSpec(style) {
-  const base = { opacity: style.cartoonOpacity }
+  // thickness stands in for PyMOL's cartoon_loop_radius. The default ribbon
+  // is thin enough that a loop nearly vanishes once a figure is scaled to a
+  // column width; PyMOL figure recipes raise it for the same reason.
+  const base = { opacity: style.cartoonOpacity, thickness: style.cartoonThickness }
   switch (style.cartoonScheme) {
     case 'spectrum':
       return { ...base, color: 'spectrum' }
@@ -95,6 +119,20 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
     palette.colour,
     style.background === 'transparent' ? 0 : 1,
   )
+
+  // An outline around every shape. This is what PyMOL's ray_trace_mode 1
+  // does, and it is most of why a PyMOL figure reads clearly at print size:
+  // edges stay legible when the image is scaled down and shading alone
+  // stops separating one helix from the one behind it.
+  if (style.outline) {
+    viewer.setViewStyle({
+      style: 'outline',
+      color: palette.outline,
+      width: style.outlineWidth,
+    })
+  } else {
+    viewer.setViewStyle({})
+  }
 
   if (receptorPath) {
     // PDBQT is converted server-side: no browser viewer parses AutoDock's
