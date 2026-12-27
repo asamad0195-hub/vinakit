@@ -118,6 +118,17 @@ bindings as real arm64 binaries. `install_vina.py` refuses to run there and
 says so, rather than installing something that works until an OS update
 breaks it; `--allow-rosetta` overrides it.
 
+**On Windows ARM, use the x64 build of Python** and let everything run
+under Windows' x64 emulation — the opposite advice, for the opposite
+reason. There is no native option: RDKit ships `win_amd64` wheels only and
+conda-forge's `win-arm64` channel has no RDKit, so an ARM64-native Python
+cannot install the stack at all. And the emulated option has no deadline:
+Microsoft's x64 emulation is current strategy, not a transition measure.
+Docking is slower than native hardware would manage; the numbers are the
+same. `vinakit doctor`'s first line tells you which combination you are
+actually on, including the case `platform.machine()` gets wrong — an x64
+Python on ARM64 hardware reports `AMD64` and looks like a plain desktop.
+
 MODELLER, used only for rebuilding short missing loops, needs a free
 academic licence key from <https://salilab.org/modeller/>. **It does not
 need to live in the same environment as RDKit** — see the bridge below.

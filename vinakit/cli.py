@@ -462,8 +462,19 @@ def _cli_values(args: argparse.Namespace) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _wrap_note(text: str, width: int = 72, indent: str = "  ") -> str:
+    """Wrap a paragraph for the terminal, indented so it reads as an aside."""
+    import textwrap
+
+    return textwrap.fill(
+        text, width=width, initial_indent=indent, subsequent_indent=indent
+    )
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from . import interpreters
+    from . import hostinfo, interpreters
+
+    host = hostinfo.detect()
 
     rows = deps.report()
 
@@ -472,6 +483,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "vinakit": __version__,
             "python": sys.version.split()[0],
             "executable": sys.executable,
+            "host": host.to_dict(),
+            "advisory": hostinfo.advisory(host),
             "dependencies": [
                 {
                     "key": dep.key,
@@ -498,6 +511,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     print(f"vinakit {__version__}")
     print(f"python  {sys.version.split()[0]}  ({sys.executable})")
+    print(f"machine {host.label}")
+
+    # Printed before the dependency list, not after, because on an ARM64
+    # Windows machine it explains what half the list is about to say.
+    advisory = hostinfo.advisory(host)
+    if advisory:
+        print()
+        print(_wrap_note(advisory))
     print()
 
     available = [(d, det) for d, ok, det in rows if ok]

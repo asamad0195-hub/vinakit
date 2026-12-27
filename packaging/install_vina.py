@@ -22,6 +22,7 @@ import hashlib
 import os
 import platform
 import stat
+import subprocess
 import sys
 import sysconfig
 import urllib.request
@@ -44,13 +45,63 @@ RELEASE_URL = (
 )
 
 
+def _macos_is_apple_silicon() -> bool:
+    """Whether this Mac has an ARM CPU, regardless of how Python was built.
+
+    ``hw.optional.arm64`` is reported by the kernel and is not rewritten
+    for translated processes, so it is true under Rosetta as well as
+    natively. The sysctl is missing on Intel Macs and on old macOS, where
+    the fallback to platform.machine() is correct anyway.
+    """
+    if platform.machine().strip().lower() in {"arm64", "aarch64"}:
+        return True
+    try:
+        result = subprocess.run(
+            ["sysctl", "-n", "hw.optional.arm64"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.stdout.strip() == "1"
+
+
+def _windows_host_arch() -> str:
+    """The real CPU of a Windows machine, seeing through x64 emulation.
+
+    Deliberately duplicated from ``vinakit.hostinfo`` in a dozen lines
+    rather than imported. This script's whole purpose is to run *before*
+    the toolkit is usable -- it is pointed at by the install instructions
+    and uses nothing but the standard library -- so importing vinakit here
+    would make the installer fail exactly when it is most needed.
+
+    Windows rewrites PROCESSOR_ARCHITECTURE to the emulated architecture
+    for a translated process and puts the machine's real one in
+    PROCESSOR_ARCHITEW6432, so the second is checked first.
+    """
+    for name in ("PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"):
+        value = os.environ.get(name, "").strip().lower()
+        if value:
+            return {"amd64": "x86_64", "arm64": "arm64", "x86": "x86"}.get(
+                value, value
+            )
+    return platform.machine().strip().lower()
+
+
 def asset_for_platform(version: str) -> tuple[str, str]:
     """Return ``(asset_name, local_name)`` for the running platform."""
     system = platform.system()
     machine = platform.machine().lower()
 
     if system == "Darwin":
-        if machine in {"arm64", "aarch64"} and not ALLOW_ROSETTA:
+        # machine alone is not enough. Under Rosetta, platform.machine()
+        # reports x86_64 -- the architecture of this process, not of the
+        # Mac -- so a user who is *already* running a translated Python,
+        # which is exactly the person this check exists for, would sail
+        # past it and be handed another Rosetta-dependent binary.
+        if _macos_is_apple_silicon() and not ALLOW_ROSETTA:
             # Refused, not quietly installed.
             #
             # The GitHub release publishes one macOS build and it is
@@ -89,6 +140,27 @@ def asset_for_platform(version: str) -> tuple[str, str]:
             )
         return f"vina_{version}_linux_x86_64", "vina"
     if system == "Windows":
+        if _windows_host_arch() == "arm64":
+            # Installed, not refused -- the opposite of the macOS case
+            # above, and for a reason worth stating.
+            #
+            # The published Windows binary is PE machine 0x8664, x86-64,
+            # and there is no ARM64 Windows build of Vina anywhere: not
+            # from the project, and not from conda-forge, whose win-arm64
+            # channel carries neither Vina nor Boost. So emulation is the
+            # only route rather than the lazy one. It is also a route with
+            # no end date: Microsoft's x64 emulation on ARM is current
+            # strategy, where Apple has announced Rosetta's retirement.
+            # Refusing here would block the only thing that works.
+            print(
+                "note: this is an ARM64 Windows machine. Vina publishes no\n"
+                "      ARM64 build, so the x86-64 binary is being installed\n"
+                "      and will run under Windows' x64 emulation. That is\n"
+                "      expected here and is the supported arrangement -- the\n"
+                "      rest of the stack (RDKit especially) is emulated too.\n"
+                "      Docking will be slower than native; results are\n"
+                "      unaffected.\n"
+            )
         return f"vina_{version}_win.exe", "vina.exe"
 
     raise SystemExit(f"Unsupported platform: {system}")

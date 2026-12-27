@@ -156,6 +156,39 @@ def _probe_modeller_bridge() -> tuple[bool, str]:
 #: Installed into the active interpreter with pip.
 _PIP = "python -m pip install"
 
+
+def _windows_arm64_native() -> bool:
+    """ARM64 Windows running an ARM64 Python: the one unsupported combination.
+
+    Worth a special case because the ordinary advice actively fails here.
+    "pip install rdkit" returns "no matching distribution found", which
+    reads like a broken index or a typo rather than what it is: RDKit
+    publishes Windows wheels for x86-64 only, and conda-forge's win-arm64
+    channel has no RDKit either. Sending someone round that loop twice is
+    worse than saying so once.
+    """
+    try:
+        from .hostinfo import detect  # noqa: PLC0415
+
+        host = detect()
+    except Exception:  # detection must never be the thing that breaks doctor
+        return False
+    return (
+        host.system == "Windows"
+        and host.host_arch == "arm64"
+        and not host.emulated
+    )
+
+
+def _rdkit_install_hint() -> str:
+    if _windows_arm64_native():
+        return (
+            "RDKit has no ARM64 Windows build. Install the x64 build of "
+            "Python from python.org and set the environment up with that; "
+            "it runs under Windows' x64 emulation."
+        )
+    return f"{_PIP} rdkit"
+
 REGISTRY: dict[str, Dependency] = {}
 
 
@@ -170,7 +203,7 @@ _add(
         module="rdkit",
         purpose="Ligand sanitisation, 3D embedding, MMFF94, descriptors, RMSD",
         required=True,
-        install=f"{_PIP} rdkit",
+        install=_rdkit_install_hint(),
     )
 )
 

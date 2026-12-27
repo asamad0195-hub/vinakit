@@ -94,6 +94,56 @@ and prints the conda command instead. If you want the x86_64 binary
 regardless — to reproduce an old result exactly, say — pass
 `--allow-rosetta`.
 
+### Windows on ARM
+
+**Install the x64 build of Python, not the ARM64 one.** Everything then
+works, under Windows' built-in x64 emulation.
+
+This is the opposite of the advice for Apple silicon, so it is worth
+saying why. On a Mac the native route exists and the emulated one has a
+retirement date. On Windows ARM neither is true:
+
+- **There is no native route.** RDKit publishes Windows wheels for
+  `win_amd64` only — no `win_arm64` — and conda-forge's `win-arm64`
+  channel carries no RDKit, Open Babel, gemmi or pandas either. An
+  ARM64-native Python cannot install the stack at all; `pip install rdkit`
+  fails with "no matching distribution found", which looks like a broken
+  index rather than what it is.
+- **The emulated route has no deadline.** Microsoft's x64 emulation on ARM
+  is current strategy, not a transition measure, and no end date has been
+  announced.
+
+So on a Snapdragon or other ARM64 Windows machine:
+
+```powershell
+# install the amd64 build of Python from python.org, then
+conda env create -f environment.yml
+conda activate vinakit
+pip install -e ".[app,analysis]"
+python packaging/install_vina.py
+vinakit doctor
+```
+
+Vina's published Windows binary is x86-64 (PE machine `0x8664`) and there
+is no ARM64 build of it anywhere, so it is emulated along with everything
+else. `install_vina.py` installs it and says so rather than refusing,
+because unlike the Rosetta case it is not a choice between two working
+options.
+
+Expect docking to be slower than the same hardware would manage natively.
+Results are unaffected — emulation changes the speed of the arithmetic,
+not its answers.
+
+`vinakit doctor` prints what it found on the first line, so you can check
+which combination you are on:
+
+```
+machine Windows arm64, running x86_64 Python under Windows x64 emulation
+```
+
+If it says `native arm64 Python` instead, you installed the ARM64 Python
+and the stack will not install; switch to the x64 build.
+
 ### Other package managers
 
 ```bash
@@ -103,7 +153,8 @@ brew install autodock-vina               # macOS
 On Windows, either run `python packaging/install_vina.py` or download
 `vina_1.2.5_win.exe` from the [AutoDock Vina
 releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases) and put
-it on your `PATH`. conda-forge has no Windows build of Vina.
+it on your `PATH`. conda-forge has no Windows build of Vina, for either
+architecture.
 
 ---
 

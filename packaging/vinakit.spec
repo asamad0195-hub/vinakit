@@ -27,6 +27,13 @@
 #   * The built interface under vinakit/app/static must be included as data;
 #     without it the window opens on the placeholder page.
 #
+# Architecture: a bundle is built for the machine that builds it. There is
+# no cross-building here and no universal2 target, so macOS needs a build
+# on each architecture, and Windows needs an x64 build -- which is also the
+# right one for ARM64 Windows, where the whole stack runs under x64
+# emulation because RDKit has no ARM64 Windows wheel. Do not try to build
+# this on an ARM64 Windows Python: the dependencies will not install.
+#
 # Vina itself is deliberately NOT bundled. It is a separate executable with
 # its own licence, and the toolkit finds it on PATH; see
 # packaging/install_vina.py.
@@ -78,6 +85,7 @@ hiddenimports += [
     "vinakit.admet",
     "vinakit.poses",
     "vinakit.variants",
+    "vinakit.hostinfo",
     "vinakit.depict",
 ]
 
