@@ -8,7 +8,11 @@ version = "0.1.0"
 description = "An AutoDock Vina workflow toolkit and desktop app for structure-based virtual screening"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+# A plain SPDX string, not a table: setuptools deprecated the table form
+# and stops supporting it on 2027-02-18, after which the build fails
+# rather than warns. The warning was two screens of noise on every
+# install.
+license = "MIT"
 keywords = [
     "docking",
     "autodock-vina",
