@@ -14,6 +14,12 @@ export const POSE_COLOURS = [
 ]
 export const CRYSTAL_COLOUR = '#f5b547'
 
+// Above this many lining residues, labelling every one obscures the thing
+// being labelled, so the labels are dropped and the sticks carry the
+// information on their own.
+const LABEL_LIMIT = 16
+const MAX_LABELS = 12
+
 /** Canvas backgrounds. "paper" is what a journal wants; "dark" reads better on screen. */
 export const BACKGROUNDS = {
   dark: { colour: '#16181c', label: 'Dark', labelInk: '#e9ecf0', labelBg: '#24282e' },
@@ -114,9 +120,14 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
       .filter((n) => !Number.isNaN(n))
     if (resi.length) {
       viewer.addStyle({ resi }, { stick: { radius: 0.14, colorscheme: 'cyanCarbon' } })
-      if (style.labelResidues) {
+      // Labels are capped. A pocket lined by forty residues drawn with
+      // forty labels is a grey mass with the structure hidden behind it,
+      // which is worse than no labels: the sticks still show where the
+      // contacts are.
+      const labelled = resi.slice(0, MAX_LABELS)
+      if (style.labelResidues && resi.length <= LABEL_LIMIT) {
         viewer.addResLabels(
-          { resi },
+          { resi: labelled },
           {
             font: 'IBM Plex Mono',
             fontSize: 10,
@@ -199,10 +210,23 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
  * 3Dmol's `within` takes an atom selection, and bare coordinates silently
  * match no atoms, leaving the view pointing at nothing.
  */
-export function frameScene(viewer, ligandModels, box) {
+export function frameScene(viewer, ligandModels, box, highlightResidues = []) {
   if (ligandModels.length) {
     viewer.zoomTo({ model: ligandModels })
     viewer.zoom(box && box.center_x !== undefined ? 0.45 : 0.8)
+    return
+  }
+  // No poses yet -- this is the site-preview case. Framing the whole
+  // protein leaves the box a few pixels across in a corner, which is
+  // exactly the thing the preview exists to show, so frame the residues
+  // the box encloses instead and pull back enough to keep the fold around
+  // them for orientation.
+  const resi = highlightResidues
+    .map((label) => parseInt(String(label).split(':').pop(), 10))
+    .filter((n) => !Number.isNaN(n))
+  if (resi.length) {
+    viewer.zoomTo({ resi })
+    viewer.zoom(0.6)
   } else {
     viewer.zoomTo()
   }
@@ -230,7 +254,7 @@ export async function renderToPng(scene, style, { widthPx, heightPx, view }) {
     })
     const ligandModels = await drawScene(viewer, scene, style)
     if (view) viewer.setView(view)
-    else frameScene(viewer, ligandModels, scene.box)
+    else frameScene(viewer, ligandModels, scene.box, scene.highlightResidues)
     viewer.render()
     return viewer.pngURI()
   } finally {

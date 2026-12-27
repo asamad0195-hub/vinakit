@@ -1,5 +1,5 @@
 import React from 'react'
-import { Field, Input, Note, Verdict, cx } from './ui'
+import { Field, Input, Note, Spinner, Verdict, cx } from './ui'
 
 /*
  * Where the box goes.
@@ -22,7 +22,7 @@ const MODES = [
   ['blind', 'Whole protein', 'Search everywhere — rarely what you want'],
 ]
 
-export default function SiteChooser({ site, onChange, hetero }) {
+export default function SiteChooser({ site, onChange, hetero, preview, pending }) {
   const ligands = (hetero || []).filter((h) => !h.likely_buffer)
   const buffers = (hetero || []).filter((h) => h.likely_buffer)
   const mode = site?.mode || (ligands.length ? 'ligand' : 'residues')
@@ -162,6 +162,98 @@ export default function SiteChooser({ site, onChange, hetero }) {
           Use it to find candidate pockets, not to rank compounds.
         </Note>
       )}
+
+      <BoxReadout preview={preview} pending={pending} />
+    </div>
+  )
+}
+
+/**
+ * What the chosen site actually produces.
+ *
+ * The three numbers that decide whether a run is worth starting -- the
+ * volume, the exhaustiveness that volume needs, and how many residues the
+ * box encloses -- are all knowable before anything is submitted. A box
+ * enclosing no residues is centred on solvent, which is the single most
+ * common way a hand-entered site goes wrong.
+ */
+function BoxReadout({ preview, pending }) {
+  if (pending && !preview) {
+    return (
+      <div className="rounded-lg border border-line bg-surface-1 px-3 py-2">
+        <Spinner label="Computing the box" />
+      </div>
+    )
+  }
+  if (!preview) return null
+  if (!preview.ok) {
+    return <Note tone="bad">{preview.error || 'the box could not be computed'}</Note>
+  }
+
+  const { box, volume, recommended_exhaustiveness: exhaustiveness } = preview
+  const residues = preview.site_residues || []
+  const empty = residues.length === 0
+
+  return (
+    <div
+      className={cx(
+        'space-y-1.5 rounded-lg border px-3 py-2',
+        pending && 'opacity-60',
+        empty ? 'border-bad/40 bg-bad-wash' : 'border-line bg-surface-1',
+      )}
+    >
+      <div className="grid grid-cols-3 gap-2 text-2xs">
+        <Readout label="Centre">
+          {box.center_x.toFixed(1)}, {box.center_y.toFixed(1)},{' '}
+          {box.center_z.toFixed(1)}
+        </Readout>
+        <Readout label="Size Å">
+          {box.size_x.toFixed(0)} × {box.size_y.toFixed(0)} ×{' '}
+          {box.size_z.toFixed(0)}
+        </Readout>
+        <Readout label="Volume Å³">{Math.round(volume).toLocaleString()}</Readout>
+      </div>
+
+      <p className="text-2xs text-ink-2">
+        {empty ? (
+          <span className="font-medium text-bad">
+            No residue lies inside this box — it is centred on solvent.
+          </span>
+        ) : (
+          <>
+            Encloses {residues.length} residue{residues.length === 1 ? '' : 's'}:{' '}
+            <span className="font-mono">{residues.slice(0, 8).join(', ')}</span>
+            {residues.length > 8 && ` and ${residues.length - 8} more`}
+          </>
+        )}
+      </p>
+
+      <p className="text-2xs text-ink-2">
+        Suggested exhaustiveness for this volume:{' '}
+        <span className="font-mono font-semibold text-ink-1">{exhaustiveness}</span>
+      </p>
+
+      {(preview.warnings || []).map((warning) => (
+        <Note key={warning} tone="warn">
+          {warning}
+        </Note>
+      ))}
+      {(preview.clamped || []).map((clamp) => (
+        <p key={clamp} className="text-2xs text-ink-2">
+          Clamped: {clamp}
+        </p>
+      ))}
+    </div>
+  )
+}
+
+function Readout({ label, children }) {
+  return (
+    <div>
+      <span className="block text-2xs uppercase tracking-wide text-ink-3">
+        {label}
+      </span>
+      <span className="tnum font-mono text-xs text-ink-1">{children}</span>
     </div>
   )
 }

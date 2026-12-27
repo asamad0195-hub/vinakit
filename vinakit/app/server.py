@@ -295,6 +295,123 @@ def create_app(workspace: Optional[Path] = None):
 
     # -- fetching a structure ---------------------------------------------
 
+    @app.post("/api/site/preview")
+    def site_preview(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """The grid box a site specification would produce, without running.
+
+        Choosing a site blind -- typing coordinates into a form and hoping
+        -- is how a run ends up searching the wrong face of a protein, or a
+        volume Vina cannot sample. This computes the same box the pipeline
+        would, in process and in milliseconds, so the UI can draw it over
+        the structure while the choice is still being made. It writes
+        nothing and creates no run directory, unlike ``/api/runs/box``.
+        """
+        from .. import gridbox
+
+        path = safe_path(str(payload.get("path") or ""))
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=f"no such file: {path}")
+
+        mode = str(payload.get("mode") or "ligand")
+        model = int(payload.get("model") or 1)
+
+        try:
+            structure = load_structure(path)
+        except Exception as error:
+            raise HTTPException(
+                status_code=400, detail=f"could not read the structure: {error}"
+            ) from error
+
+        try:
+            if mode == "blind":
+                candidate = gridbox.blind_candidate(structure, model=model)
+                grid = gridbox.box_from_candidate(candidate, structure, model=model)
+            elif mode == "residues":
+                specs = [
+                    s.strip()
+                    for s in str(payload.get("residues") or "").replace(";", ",").split(",")
+                    if s.strip()
+                ]
+                if not specs:
+                    return {"ok": False, "error": "name at least one residue"}
+                candidate = gridbox.candidate_from_residues(
+                    structure, specs, model=model
+                )
+                grid = gridbox.box_from_candidate(candidate, structure, model=model)
+            elif mode == "ligand":
+                wanted = str(payload.get("ligand") or "").strip().upper()
+                candidates = gridbox.find_ligand_candidates(
+                    structure, model=model, buffer_het=defaults.BUFFER_HET
+                )
+                if not candidates:
+                    return {
+                        "ok": False,
+                        "error": "no bound ligand large enough to mark a site",
+                    }
+                chosen = next(
+                    (c for c in candidates if wanted and wanted in c.label.upper()),
+                    candidates[0],
+                )
+                grid = gridbox.box_from_candidate(chosen, structure, model=model)
+            elif mode == "box":
+                centre = payload.get("center") or {}
+                size = payload.get("size") or {}
+                try:
+                    centre_vec = (
+                        float(centre["x"]), float(centre["y"]), float(centre["z"])
+                    )
+                    size_vec = (float(size["x"]), float(size["y"]), float(size["z"]))
+                except (KeyError, TypeError, ValueError):
+                    return {"ok": False, "error": "give a centre and a size"}
+                if min(size_vec) <= 0:
+                    return {"ok": False, "error": "every box side must be positive"}
+                # A hand-entered box still goes through the same machinery,
+                # so that it is checked and described exactly like a derived
+                # one rather than being trusted because it was typed.
+                candidate = gridbox.blind_candidate(structure, model=model)
+                grid = gridbox.box_from_candidate(
+                    candidate,
+                    structure,
+                    model=model,
+                    override_center=centre_vec,
+                    override_size=size_vec,
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"unknown mode {mode!r}")
+        except gridbox.SiteNotFound as error:
+            return {"ok": False, "error": str(error)}
+        except HTTPException:
+            raise
+        except Exception as error:
+            return {"ok": False, "error": str(error)}
+
+        lining = list(grid.site_residues)
+        if mode == "box":
+            # A box typed by hand inherits the whole-protein candidate's
+            # residue list, which would claim every residue in the
+            # structure lines the site. Report what is actually inside the
+            # box the user drew instead.
+            lining = _residues_in_box(structure, grid, model=model)
+
+        return {
+            "ok": True,
+            "box": {
+                "center_x": grid.center[0],
+                "center_y": grid.center[1],
+                "center_z": grid.center[2],
+                "size_x": grid.size[0],
+                "size_y": grid.size[1],
+                "size_z": grid.size[2],
+            },
+            "source": grid.source,
+            "detail": grid.detail,
+            "volume": grid.volume,
+            "recommended_exhaustiveness": grid.recommended_exhaustiveness,
+            "site_residues": lining,
+            "clamped": grid.clamped,
+            "warnings": grid.warnings,
+        }
+
     @app.post("/api/structure/fetch")
     def fetch_structure(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Download a PDB entry and describe what is in it.
@@ -988,6 +1105,31 @@ def _common_receptor_args(payload: dict[str, Any]) -> list[str]:
     if payload.get("keep_het"):
         args += ["--keep-het", ",".join(payload["keep_het"])]
     return args
+
+
+def _residues_in_box(structure, grid, *, model: int = 1) -> list[str]:
+    """Polymer residues with any heavy atom inside the grid box.
+
+    Used for a hand-entered box, where there is no site candidate to take a
+    residue list from. Reporting the box's actual contents is what tells
+    the user whether the coordinates they typed landed on the pocket they
+    meant or on empty solvent.
+    """
+    cx, cy, cz = grid.center
+    hx, hy, hz = (side / 2.0 for side in grid.size)
+    labels: list[str] = []
+    for residue in structure.polymer_residues(model):
+        for atom in residue.atoms:
+            if atom.is_hydrogen:
+                continue
+            if (
+                abs(atom.x - cx) <= hx
+                and abs(atom.y - cy) <= hy
+                and abs(atom.z - cz) <= hz
+            ):
+                labels.append(f"{residue.chain}:{residue.resseq}")
+                break
+    return labels
 
 
 def _structure_source(payload: dict[str, Any], root: Path) -> str:

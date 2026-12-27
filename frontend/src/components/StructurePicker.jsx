@@ -12,7 +12,7 @@ import SiteChooser from './SiteChooser'
 // waters, resolution. Those are exactly the facts that decide where the
 // box goes and whether the entry is the right one at all.
 
-export default function StructurePicker({ value, onChange }) {
+export default function StructurePicker({ value, onChange, preview, pending }) {
   const [pdbId, setPdbId] = useState('1M17')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -122,6 +122,8 @@ export default function StructurePicker({ value, onChange }) {
           <SiteChooser
             site={value.site}
             hetero={info?.hetero}
+            preview={preview}
+            pending={pending}
             onChange={(site) => onChange({ ...value, site })}
           />
         </div>

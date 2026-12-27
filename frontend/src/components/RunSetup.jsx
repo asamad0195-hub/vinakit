@@ -2,6 +2,8 @@ import React, { useRef, useState } from 'react'
 import { api } from '../api.js'
 import { Button, Field, Input, Note, Panel, Select, Textarea } from './ui.jsx'
 import StructurePicker from './StructurePicker.jsx'
+import Viewer3D from './Viewer3D.jsx'
+import useSitePreview from '../useSitePreview.js'
 
 // Turn the site chooser's state into the fields the API expects. Only the
 // chosen mode's fields are sent: passing several would let the pipeline
@@ -116,13 +118,52 @@ export default function RunSetup({ onStarted, busy }) {
   const hasSite = siteReady(receptor?.site)
   const ready = Boolean(receptor?.path) && ligandCount > 0 && hasSite
 
+  // The box the current site choice would produce, recomputed as it is
+  // edited, so that it can be drawn over the structure before anything is
+  // submitted.
+  const { preview, pending } = useSitePreview(receptor?.path, receptor?.site)
+  const previewBox = preview?.ok ? preview.box : undefined
+  const previewResidues = preview?.ok ? (preview.site_residues || []).slice(0, 40) : []
+
   return (
-    <div className="mx-auto grid w-full max-w-5xl gap-4 lg:grid-cols-2">
+    <div className="mx-auto grid w-full max-w-6xl gap-4 lg:grid-cols-2">
       <Panel title="1 · Receptor" subtitle="What you are docking into">
-        <StructurePicker value={receptor} onChange={setReceptor} />
+        <StructurePicker
+          value={receptor}
+          onChange={setReceptor}
+          preview={preview}
+          pending={pending}
+        />
       </Panel>
 
       <div className="flex flex-col gap-4">
+        {/*
+          The structure, visible while the site is being chosen.
+          Fetching a protein and then picking a pocket from a text form
+          meant never seeing what was being docked into; the box drawn
+          here is the same one the run will use.
+        */}
+        <Panel
+          title="Preview"
+          subtitle={
+            receptor?.path
+              ? 'The structure, with the search box as chosen'
+              : 'Fetch or upload a structure to see it here'
+          }
+          bodyClass="p-0"
+        >
+          <div className="h-[22rem]">
+            <Viewer3D
+              receptorPath={receptor?.path}
+              box={previewBox}
+              highlightResidues={previewResidues}
+              title={receptor?.info?.pdb_id || receptor?.name || 'structure'}
+              emptyHint="Fetch a PDB entry or a UniProt model, or upload a file, and it appears here."
+              compact
+            />
+          </div>
+        </Panel>
+
         <Panel
           title="2 · Ligands"
           subtitle={`${ligandCount} compound${ligandCount === 1 ? '' : 's'}`}

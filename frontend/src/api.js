@@ -83,6 +83,9 @@ export const api = {
   },
 
   // Fetch a PDB entry and describe it, before committing to a run.
+  sitePreview: (payload) =>
+    request('/api/site/preview', { method: 'POST', body: JSON.stringify(payload) }),
+
   fetchStructure: (pdbId) =>
     request('/api/structure/fetch', {
       method: 'POST',

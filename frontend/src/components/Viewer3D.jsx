@@ -111,7 +111,7 @@ export default function Viewer3D({
           isCancelled: () => cancelled,
         })
         if (cancelled) return
-        frameScene(viewer, ligandModels, box)
+        frameScene(viewer, ligandModels, box, highlightResidues)
         viewer.render()
         setStatus('ready')
       } catch (exc) {
