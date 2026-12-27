@@ -56,10 +56,11 @@ export const api = {
   admetFor: (smiles) =>
     request('/api/admet', { method: 'POST', body: JSON.stringify({ smiles }) }),
   diagram: (runId, ligand, pose, includeVdw, options = {}) => {
-    const { theme = 'dark', width, height } = options
+    const { theme = 'dark', width, height, cutoff } = options
     const extra =
       (width ? `&width=${Math.round(width)}` : '') +
-      (height ? `&height=${Math.round(height)}` : '')
+      (height ? `&height=${Math.round(height)}` : '') +
+      (cutoff ? `&cutoff=${cutoff}` : '')
     return request(
       `/api/runs/${encodeURIComponent(runId)}/diagram?ligand=${encodeURIComponent(ligand)}` +
         `&pose=${pose}&include_vdw=${includeVdw ? 'true' : 'false'}&theme=${theme}${extra}`,

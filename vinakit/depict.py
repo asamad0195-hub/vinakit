@@ -60,6 +60,11 @@ INTERACTION_STYLE: dict[str, dict[str, str]] = {
     "waterbridge": {"colour": "#0284c7", "dash": "2 3", "label": "Water bridge"},
     "metal": {"colour": "#a16207", "dash": "3 2", "label": "Metal coordination"},
     "vdwcontact": {"colour": "#94a3b8", "dash": "1 5", "label": "van der Waals"},
+    # Not an interaction: a residue close enough to be worth drawing, with
+    # nothing typed detected for it. Schrodinger's diagram does the same --
+    # residues inside the cutoff with no line are read as making
+    # nonspecific contact.
+    "proximity": {"colour": "#64748b", "dash": "2 6", "label": "Within cutoff"},
 }
 
 #: Interaction types that are only reported when the receptor's aromaticity
@@ -330,7 +335,9 @@ def render(
     dropped_vdw = 0
     for label, kinds in by_residue.items():
         kept = sorted(
-            k for k in kinds if include_vdw or k not in NOISY_INTERACTIONS
+            k
+            for k in kinds
+            if k == "proximity" or include_vdw or k not in NOISY_INTERACTIONS
         )
         if not kept:
             dropped_vdw += 1

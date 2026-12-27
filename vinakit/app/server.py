@@ -1145,6 +1145,7 @@ def create_app(workspace: Optional[Path] = None):
         theme: str = Query("dark"),
         width: int = Query(760),
         height: int = Query(560),
+        cutoff: float = Query(0.0),
     ):
         """2D interaction diagram for one pose.
 
@@ -1167,7 +1168,24 @@ def create_app(workspace: Optional[Path] = None):
                 ),
             )
 
-        by_residue = _residues_for_ligand(directory, ligand)
+        by_residue = dict(_residues_for_ligand(directory, ligand))
+
+        # A distance cutoff adds the residues that line the site but had no
+        # interaction typed for them. They are a different question from
+        # the detected interactions, so they are marked as such rather than
+        # being passed off as contacts.
+        near: dict[str, float] = {}
+        if cutoff > 0:
+            cutoff = max(2.0, min(float(cutoff), 12.0))
+            near = _residues_within(directory, sdf, cutoff)
+            for label in near:
+                # Marked on every residue inside the cutoff, including ones
+                # that already have a record. A residue whose only detected
+                # entry is a van der Waals contact is otherwise dropped as
+                # noise, which would hide residues the user has explicitly
+                # asked to see by distance.
+                by_residue[label] = set(by_residue.get(label, set())) | {"proximity"}
+
         rendered = depict_mod.render(
             sdf,
             by_residue,
@@ -1182,7 +1200,10 @@ def create_app(workspace: Optional[Path] = None):
             if not rendered.ok:
                 raise HTTPException(status_code=500, detail=rendered.error)
             return Response(content=rendered.svg, media_type="image/svg+xml")
-        return rendered.as_dict()
+        payload = rendered.as_dict()
+        payload["cutoff"] = cutoff if cutoff > 0 else None
+        payload["nearest"] = near
+        return payload
 
     @app.get("/api/runs/{run_id}/admet")
     def run_admet(run_id: str, fragment_mode: bool = Query(False)) -> dict[str, Any]:
@@ -1422,6 +1443,94 @@ def _summary_caveats(summary: str) -> list[dict[str, str]]:
             }
         )
     return caveats
+
+
+def _pose_coordinates(sdf: Path) -> list[tuple[float, float, float]]:
+    """Heavy-atom coordinates of the first molecule in an SDF.
+
+    Parsed directly rather than through RDKit: this needs positions only,
+    and a pose that RDKit refuses to sanitise should still be measurable.
+    """
+    points: list[tuple[float, float, float]] = []
+    try:
+        lines = sdf.read_text().splitlines()
+    except OSError:
+        return points
+    if len(lines) < 4:
+        return points
+    try:
+        n_atoms = int(lines[3][0:3])
+    except (ValueError, IndexError):
+        return points
+    for raw in lines[4 : 4 + n_atoms]:
+        parts = raw.split()
+        if len(parts) < 4:
+            continue
+        element = parts[3]
+        if element == "H":
+            continue
+        try:
+            points.append((float(parts[0]), float(parts[1]), float(parts[2])))
+        except ValueError:
+            continue
+    return points
+
+
+def _residues_within(
+    directory: Path, sdf: Path, cutoff: float
+) -> dict[str, float]:
+    """Receptor residues with any heavy atom within ``cutoff`` of the pose.
+
+    This is the question "what is near the ligand", which is separate from
+    "what interaction was detected". ProLIF types an interaction by its own
+    geometry per type; a plain distance says which residues line the site,
+    including the ones making nothing in particular. Returns the closest
+    approach per residue so the caller can report it.
+    """
+    points = _pose_coordinates(sdf)
+    if not points:
+        return {}
+
+    folder = directory / "receptor"
+    source = None
+    for name in ("receptor_h_ordered.pdb", "receptor_clean.pdb", "receptor_h.pdb"):
+        if (folder / name).exists():
+            source = folder / name
+            break
+    if source is None:
+        return {}
+
+    try:
+        from ..pdbio import load_structure as _load
+
+        structure = _load(source)
+        residues = structure.polymer_residues(1)
+    except Exception:
+        return {}
+
+    # A bounding box around the ligand, widened by the cutoff, skips almost
+    # every residue in the protein before any distance is computed.
+    limit = float(cutoff)
+    lo = [min(p[i] for p in points) - limit for i in range(3)]
+    hi = [max(p[i] for p in points) + limit for i in range(3)]
+    squared = limit * limit
+
+    near: dict[str, float] = {}
+    for residue in residues:
+        best = None
+        for atom in residue.atoms:
+            if getattr(atom, "is_hydrogen", False):
+                continue
+            x, y, z = atom.x, atom.y, atom.z
+            if not (lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1] and lo[2] <= z <= hi[2]):
+                continue
+            for px, py, pz in points:
+                d2 = (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2
+                if d2 <= squared and (best is None or d2 < best):
+                    best = d2
+        if best is not None:
+            near[residue.label] = round(best**0.5, 2)
+    return near
 
 
 def _residue_names(directory: Path) -> dict[str, str]:

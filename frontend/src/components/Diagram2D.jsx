@@ -24,6 +24,10 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
   const [state, setState] = useState({ status: 'idle' })
   const [includeVdw, setIncludeVdw] = useState(false)
   const [theme, setTheme] = useState('dark')
+  // How residues are chosen: the interactions ProLIF typed, or everything
+  // within a distance of the pose. These answer different questions, so
+  // the control says which is which rather than calling both "contacts".
+  const [cutoff, setCutoff] = useState(0)
   const [expanded, setExpanded] = useState(false)
   const [saved, setSaved] = useState('')
 
@@ -42,6 +46,7 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
         // and the same file is what gets exported.
         width: expanded ? 1100 : 680,
         height: expanded ? 820 : 500,
+        cutoff,
       })
       .then((data) => {
         if (cancelled) return
@@ -58,7 +63,7 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
     // arrow function each render would otherwise refetch the diagram on
     // every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runId, ligand, pose, includeVdw, theme, expanded])
+  }, [runId, ligand, pose, includeVdw, theme, expanded, cutoff])
 
   if (state.status === 'idle') {
     return (
@@ -105,6 +110,8 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
     />
   )
 
+  const nearCount = Object.keys(data.nearest || {}).length
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -115,6 +122,19 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
         >
           van der Waals
         </Button>
+        <Select
+          value={cutoff}
+          onChange={(event) => setCutoff(Number(event.target.value))}
+          className="w-auto"
+          title="Which residues to draw"
+        >
+          <option value={0}>Detected interactions only</option>
+          <option value={3.5}>Within 3.5 Å</option>
+          <option value={4}>Within 4.0 Å</option>
+          <option value={4.5}>Within 4.5 Å</option>
+          <option value={5}>Within 5.0 Å</option>
+          <option value={6}>Within 6.0 Å</option>
+        </Select>
         <Select
           value={theme}
           onChange={(event) => setTheme(event.target.value)}
@@ -132,6 +152,14 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues }) {
       </div>
 
       {saved && <Note tone="good">Saved to {saved}</Note>}
+
+      {cutoff > 0 && (
+        <p className="text-2xs leading-snug text-ink-2">
+          {nearCount} residue{nearCount === 1 ? '' : 's'} within {cutoff} A of
+          the pose. Those with no line to the ligand are near it but had no
+          interaction detected.
+        </p>
+      )}
 
       {data.ok ? (
         <button
