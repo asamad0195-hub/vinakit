@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
 import { Button, Empty, Note, Spinner } from './ui.jsx'
+import { saveText } from '../save.js'
 
 /**
  * The schematic 2D interaction diagram.
@@ -14,6 +15,7 @@ import { Button, Empty, Note, Spinner } from './ui.jsx'
 export default function Diagram2D({ runId, ligand, pose = 1 }) {
   const [state, setState] = useState({ status: 'idle' })
   const [includeVdw, setIncludeVdw] = useState(false)
+  const [saved, setSaved] = useState('')
 
   useEffect(() => {
     if (!runId || !ligand) {
@@ -55,14 +57,15 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
 
   const { data } = state
 
-  function download() {
-    const blob = new Blob([data.svg], { type: 'image/svg+xml' })
-    const url = URL.createObjectURL(blob)
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = `${ligand}-pose${pose}-interactions.svg`
-    anchor.click()
-    URL.revokeObjectURL(url)
+  async function download() {
+    const name = `${ligand}-pose${pose}-interactions.svg`
+    try {
+      const result = await saveText(data.svg, name, 'image/svg+xml')
+      setSaved(result.cancelled ? '' : result.path || name)
+    } catch (exc) {
+      setSaved('')
+      console.error(exc)
+    }
   }
 
   return (

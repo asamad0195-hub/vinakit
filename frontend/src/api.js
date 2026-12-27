@@ -24,6 +24,10 @@ async function request(path, options = {}) {
 
 export const api = {
   health: () => request('/api/health'),
+  saveFile: (payload) =>
+    request('/api/save', { method: 'POST', body: JSON.stringify(payload) }),
+  reveal: (path) =>
+    request('/api/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   doctor: () => request('/api/doctor'),
 
   listJobs: () => request('/api/jobs'),

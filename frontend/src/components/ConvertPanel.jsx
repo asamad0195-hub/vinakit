@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
+import { saveText } from '../save.js'
 import { Button, Checkbox, Empty, Field, Note, Panel, Select, Spinner, Verdict } from './ui'
 
 // The scores and the contacts are written to separate files by the
@@ -10,9 +11,12 @@ function ContactsExport({ runId }) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
+  const [saved, setSaved] = useState('')
+
   async function download(layout) {
     setBusy(layout)
     setError('')
+    setSaved('')
     try {
       const response = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/contacts?layout=${layout}`,
@@ -21,15 +25,10 @@ function ContactsExport({ runId }) {
         const body = await response.json().catch(() => ({}))
         throw new Error(body.detail || `export failed (${response.status})`)
       }
-      const blob = await response.blob()
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${runId}_${layout === 'wide' ? 'contacts_by_ligand' : 'contacts'}.csv`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      const name = `${runId}_${layout === 'wide' ? 'contacts_by_ligand' : 'contacts'}.csv`
+      const result = await saveText(await response.text(), name, 'text/csv')
+      if (result.cancelled) setSaved('')
+      else setSaved(result.path ? `Saved to ${result.path}` : `Saved ${name}`)
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -44,14 +43,14 @@ function ContactsExport({ runId }) {
     >
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => download('long')} disabled={Boolean(busy)}>
-          {busy === 'long' ? 'Preparing…' : 'One row per residue'}
+          {busy === 'long' ? 'Preparing…' : 'Save CSV · one row per residue'}
         </Button>
         <Button
           variant="ghost"
           onClick={() => download('wide')}
           disabled={Boolean(busy)}
         >
-          {busy === 'wide' ? 'Preparing…' : 'One row per ligand'}
+          {busy === 'wide' ? 'Preparing…' : 'Save CSV · one row per ligand'}
         </Button>
       </div>
       <p className="mt-2 text-2xs leading-relaxed text-ink-2">
@@ -66,6 +65,7 @@ function ContactsExport({ runId }) {
         They describe what the scoring function favoured. The caveat is
         repeated in the file's header so it survives a copy-paste.
       </Note>
+      {saved && <Note tone="good" className="mt-2">{saved}</Note>}
       {error && (
         <p className="mt-2 text-2xs text-rose-600">{error}</p>
       )}

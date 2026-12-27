@@ -75,6 +75,7 @@ def create_app(workspace: Optional[Path] = None):
     from .. import poses as poses_mod
     from .. import variants as variants_mod
     from ..pdbio import load_structure
+    from . import desktop
     from .jobs import JobManager
 
     root = Path(workspace or default_workspace()).expanduser().resolve()
@@ -130,7 +131,59 @@ def create_app(workspace: Optional[Path] = None):
             "ok": True,
             "version": _version(),
             "workspace": str(root),
+            # The UI needs this to decide how to hand a file over. In a
+            # native window an <a download> navigates instead of saving,
+            # which strands the user; there it must ask the server for a
+            # save dialog instead.
+            "desktop": desktop.available(),
         }
+
+    @app.post("/api/save")
+    def save_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Save a file somewhere the user picks, via a native dialog.
+
+        Takes either ``path`` (a file already on disk in the workspace) or
+        ``content`` (text the page generated). Reports ``supported: False``
+        when there is no window, so the page can fall back to an ordinary
+        browser download rather than silently doing nothing.
+        """
+        if not desktop.available():
+            return {"supported": False, "saved": None}
+
+        suggested = str(payload.get("name") or "vinakit-export")
+        if payload.get("path"):
+            source = safe_path(str(payload["path"]))
+            if not source.is_file():
+                raise HTTPException(status_code=404, detail=f"no such file: {source}")
+            target = desktop.save_copy(source, suggested)
+        elif payload.get("content") is not None:
+            raw = str(payload["content"])
+            if payload.get("base64"):
+                import base64
+
+                try:
+                    data = base64.b64decode(raw, validate=True)
+                except Exception as error:
+                    raise HTTPException(
+                        status_code=400, detail=f"content is not valid base64: {error}"
+                    ) from error
+            else:
+                data = raw.encode("utf-8")
+            target = desktop.save_bytes(data, suggested)
+        else:
+            raise HTTPException(status_code=400, detail="give a path or content")
+
+        return {
+            "supported": True,
+            "saved": str(target) if target else None,
+            "cancelled": target is None,
+        }
+
+    @app.post("/api/reveal")
+    def reveal_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Show a file in Finder/Explorer."""
+        target = safe_path(str(payload.get("path") or ""))
+        return {"ok": desktop.reveal(target)}
 
     @app.get("/api/doctor")
     def doctor() -> dict[str, Any]:

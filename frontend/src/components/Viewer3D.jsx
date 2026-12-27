@@ -1,37 +1,39 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as $3Dmol from '3dmol'
-import { api } from '../api.js'
-import { Button, Empty, Spinner, cx } from './ui.jsx'
+import { Button, Empty, Field, Lightbox, Note, Select, Spinner, cx } from './ui.jsx'
+import { saveDataUrl } from '../save.js'
+import {
+  BACKGROUNDS,
+  CARTOON_SCHEMES,
+  DEFAULT_STYLE,
+  drawScene,
+  frameScene,
+  renderToPng,
+} from '../viewerScene.js'
 
-// Colours match the 2D diagram's palette so a residue reads the same in
-// both views.
-const CRYSTAL_COLOUR = '#f5b547'
-const POSE_COLOURS = ['#4cc9d9', '#a78bfa', '#34d399', '#fb7185', '#fbbf24', '#60a5fa']
+const STORE_KEY = 'vinakit-viewer-style'
 
-// The 3D canvas stays dark in both themes, as molecular viewers normally
-// do: the pose colours above are chosen to separate against a dark field
-// and would fall to about 2:1 on a light one. What changes is the hue --
-// a neutral near-black rather than the saturated navy used before, which
-// tinted every structure drawn on it.
-const CANVAS = '#16181c'
-
-function viewerBackground() {
-  return CANVAS
-}
-
-// Residue labels sit on the canvas, not on a themed surface.
-function labelColours() {
-  return { fontColor: '#e9ecf0', backgroundColor: '#24282e' }
+function loadStyle() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORE_KEY) || '{}')
+    return { ...DEFAULT_STYLE, ...stored, poseColours: stored.poseColours || DEFAULT_STYLE.poseColours }
+  } catch {
+    return { ...DEFAULT_STYLE }
+  }
 }
 
 /**
  * Interactive 3D view of the pocket.
  *
- * Shows the receptor, any number of docked poses, the co-crystal ligand for
- * comparison, and the search box. The box is drawn because a pose touching
- * a box face is not a result -- Vina discards whatever protrudes, so the
- * conformation you are looking at may be a truncation rather than a
+ * Shows the receptor, any number of docked poses, the co-crystal ligand
+ * for comparison, and the search box. The box is drawn because a pose
+ * touching a box face is not a result -- Vina discards whatever protrudes,
+ * so the conformation on screen may be a truncation rather than a
  * preference, and that is invisible without the box.
+ *
+ * Used both for a finished run and as a live preview while a binding site
+ * is being chosen, which is why the scene is a prop rather than being read
+ * from a run.
  */
 export default function Viewer3D({
   receptorPath,
@@ -39,25 +41,50 @@ export default function Viewer3D({
   crystalPath,
   box,
   highlightResidues = [],
+  title = 'structure',
+  emptyHint = 'Run a screen, or open a previous run, to inspect its poses here.',
+  compact = false,
 }) {
   const hostRef = useRef(null)
   const viewerRef = useRef(null)
   const [status, setStatus] = useState('idle')
   const [error, setError] = useState('')
-  const [showBox, setShowBox] = useState(true)
-  const [showCrystal, setShowCrystal] = useState(true)
-  const [style, setStyle] = useState('cartoon')
-  const [showSurface, setShowSurface] = useState(false)
+  const [style, setStyle] = useState(loadStyle)
+  const [showStyle, setShowStyle] = useState(false)
+  const [showExport, setShowExport] = useState(false)
+
+  // The effect below must not depend on array identity.
+  //
+  // `poses` and `highlightResidues` are rebuilt by the parent on every
+  // render, so listing them directly made the dependency list differ every
+  // time. The effect sets status, status causes a render, the render makes
+  // new arrays, and the structure was re-downloaded and the whole scene
+  // rebuilt in a loop for as long as the page was open. Comparing their
+  // contents instead breaks that cycle.
+  const posesKey = JSON.stringify(poses.map((p) => [p.path, p.label]))
+  const residuesKey = JSON.stringify(highlightResidues)
+  const boxKey = JSON.stringify(box || null)
+  const styleKey = JSON.stringify(style)
+
+  const scene = useMemo(
+    () => ({ receptorPath, poses, crystalPath, box, highlightResidues }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [receptorPath, posesKey, crystalPath, boxKey, residuesKey],
+  )
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(style))
+    } catch {
+      /* a full or disabled store must not break the viewer */
+    }
+  }, [styleKey])
 
   // Create the viewer once.
   useEffect(() => {
-    if (!hostRef.current || viewerRef.current) return
+    if (!hostRef.current || viewerRef.current) return undefined
     viewerRef.current = $3Dmol.createViewer(hostRef.current, {
-      // A neutral canvas, following the app's theme. The old fixed value
-      // was the same saturated navy as the rest of the interface, which
-      // tinted every structure and left the overlay labels sitting on a
-      // colour rather than on a surface.
-      backgroundColor: viewerBackground(),
+      backgroundColor: BACKGROUNDS[style.background]?.colour || BACKGROUNDS.dark.colour,
       antialias: true,
     })
     return () => {
@@ -68,141 +95,23 @@ export default function Viewer3D({
       }
       viewerRef.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     const viewer = viewerRef.current
-    if (!viewer || !receptorPath) return
+    if (!viewer || !receptorPath) return undefined
     let cancelled = false
 
-    async function draw() {
+    ;(async () => {
       setStatus('loading')
       setError('')
       try {
-        // PDBQT is converted to PDB server-side. No browser viewer parses
-        // AutoDock's format, and one served verbatim yields an empty model
-        // that fails silently rather than raising.
-        const receptorIsPdbqt = receptorPath.endsWith('.pdbqt')
-        const receptorText = await api.fetchFile(
-          receptorPath,
-          receptorIsPdbqt ? 'pdb' : undefined,
-        )
+        const ligandModels = await drawScene(viewer, scene, style, {
+          isCancelled: () => cancelled,
+        })
         if (cancelled) return
-
-        viewer.clear()
-        viewer.addModel(receptorText, 'pdb')
-
-        if (style === 'cartoon') {
-          viewer.setStyle({}, { cartoon: { color: '#243b5c', opacity: 0.95 } })
-        } else if (style === 'line') {
-          viewer.setStyle({}, { line: { colorscheme: 'grayCarbon', opacity: 0.5 } })
-        } else {
-          viewer.setStyle({}, { cartoon: { hidden: true } })
-        }
-
-        // Pocket residues as sticks, so contacts are visible rather than
-        // buried inside the cartoon.
-        if (highlightResidues.length) {
-          const resi = highlightResidues
-            .map((label) => parseInt(String(label).split(':').pop(), 10))
-            .filter((n) => !Number.isNaN(n))
-          if (resi.length) {
-            viewer.addStyle(
-              { resi },
-              { stick: { radius: 0.14, colorscheme: 'cyanCarbon' } },
-            )
-            viewer.addResLabels(
-              { resi },
-              {
-                font: 'IBM Plex Mono',
-                fontSize: 10,
-                ...labelColours(),
-                backgroundOpacity: 0.8,
-                showBackground: true,
-              },
-            )
-          }
-        }
-
-        if (showSurface) {
-          viewer.addSurface($3Dmol.SurfaceType.VDW, {
-            opacity: 0.55,
-            color: '#1d2b44',
-          })
-        }
-
-        // Docked poses. Their model ids are kept so the camera can be
-        // framed on the ligands rather than on the whole protein.
-        const ligandModels = []
-        for (const [index, pose] of poses.entries()) {
-          const text = await api.fetchFile(pose.path, 'pdb')
-          if (cancelled) return
-          const model = viewer.addModel(text, 'pdb')
-          model.setStyle(
-            {},
-            {
-              stick: { radius: 0.18, color: POSE_COLOURS[index % POSE_COLOURS.length] },
-            },
-          )
-          ligandModels.push(model.getID())
-        }
-
-        // Crystal ligand, drawn thinner and in a distinct warm colour so a
-        // docked pose is never mistaken for the experimental one.
-        if (showCrystal && crystalPath) {
-          try {
-            const crystalIsPdbqt = crystalPath.endsWith('.pdbqt')
-            const text = await api.fetchFile(
-              crystalPath,
-              crystalIsPdbqt ? 'pdb' : undefined,
-            )
-            if (!cancelled) {
-              const fmt = crystalPath.endsWith('.sdf') ? 'sdf' : 'pdb'
-              const model = viewer.addModel(text, fmt)
-              model.setStyle(
-                {},
-                { stick: { radius: 0.1, color: CRYSTAL_COLOUR, opacity: 0.95 } },
-              )
-              ligandModels.push(model.getID())
-            }
-          } catch {
-            /* a run without a co-crystal ligand is normal */
-          }
-        }
-
-        if (showBox && box && box.center_x !== undefined) {
-          // Wireframe only. A translucent filled box looks better in a
-          // still, but 3Dmol writes depth for transparent geometry, so the
-          // front faces hide every ligand inside the box -- which is the
-          // one thing the view exists to show, and it disappears without
-          // any error.
-          viewer.addBox({
-            center: { x: box.center_x, y: box.center_y, z: box.center_z },
-            dimensions: { w: box.size_x, h: box.size_y, d: box.size_z },
-            color: '#4cc9d9',
-            wireframe: true,
-            linewidth: 1.5,
-          })
-        }
-
-        // Frame the pocket, not the whole protein and not one ligand.
-        //
-        // Framing a single 12 Angstrom ligand fills the viewport with it,
-        // so the 26 Angstrom search box runs off every edge and the pose
-        // has no visible context; framing the whole protein buries the site
-        // in a cartoon. Framing every ligand in the pocket and then pulling
-        // back gives the box plus the fold around it.
-        //
-        // The camera is driven from model ids rather than from a coordinate
-        // selection: 3Dmol's `within` takes an atom selection, and handing
-        // it bare coordinates silently matches no atoms, which leaves the
-        // view pointing at nothing.
-        if (ligandModels.length) {
-          viewer.zoomTo({ model: ligandModels })
-          viewer.zoom(box && box.center_x !== undefined ? 0.45 : 0.8)
-        } else {
-          viewer.zoomTo()
-        }
+        frameScene(viewer, ligandModels, box)
         viewer.render()
         setStatus('ready')
       } catch (exc) {
@@ -211,28 +120,43 @@ export default function Viewer3D({
           setStatus('error')
         }
       }
-    }
+    })()
 
-    draw()
     return () => {
       cancelled = true
     }
-  }, [receptorPath, poses, crystalPath, box, showBox, showCrystal, style, showSurface, highlightResidues])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, styleKey])
+
+  const set = useCallback((patch) => setStyle((s) => ({ ...s, ...patch })), [])
+
+  const currentView = () => {
+    try {
+      return viewerRef.current?.getView()
+    } catch {
+      return undefined
+    }
+  }
 
   const toggle = (active, label, onClick) => (
-    <Button variant={active ? 'primary' : 'ghost'} onClick={onClick}>
+    <Button size="sm" variant={active ? 'primary' : 'ghost'} onClick={onClick}>
       {label}
     </Button>
   )
 
+  const canvasColour = BACKGROUNDS[style.background]?.colour || BACKGROUNDS.dark.colour
+
   return (
-    <div className="relative h-full min-h-[22rem] w-full overflow-hidden rounded-xl border border-line bg-[#16181c]">
+    <div
+      className="relative h-full w-full overflow-hidden rounded-xl border border-line"
+      style={{ background: canvasColour, minHeight: compact ? '16rem' : '22rem' }}
+    >
       <div ref={hostRef} className="absolute inset-0" />
 
       {!receptorPath && (
         <div className="absolute inset-0">
           <Empty title="No structure loaded" icon="⬡">
-            Run a screen, or open a previous run, to inspect its poses here.
+            {emptyHint}
           </Empty>
         </div>
       )}
@@ -250,30 +174,292 @@ export default function Viewer3D({
 
       {receptorPath && (
         <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface-1 p-1.5 backdrop-blur">
-          {toggle(style === 'cartoon', 'Cartoon', () =>
-            setStyle(style === 'cartoon' ? 'hidden' : 'cartoon'),
+          {toggle(style.representation === 'cartoon', 'Cartoon', () =>
+            set({
+              representation: style.representation === 'cartoon' ? 'hidden' : 'cartoon',
+            }),
           )}
-          {toggle(showSurface, 'Surface', () => setShowSurface((v) => !v))}
-          {box && toggle(showBox, 'Search box', () => setShowBox((v) => !v))}
-          {crystalPath && toggle(showCrystal, 'Crystal ligand', () => setShowCrystal((v) => !v))}
+          {toggle(style.surface, 'Surface', () => set({ surface: !style.surface }))}
+          {box && toggle(style.showBox, 'Search box', () => set({ showBox: !style.showBox }))}
+          {crystalPath &&
+            toggle(style.showCrystal, 'Crystal ligand', () =>
+              set({ showCrystal: !style.showCrystal }),
+            )}
+          <span className="mx-0.5 h-4 w-px bg-line" />
+          {toggle(showStyle, 'Colours', () => setShowStyle((v) => !v))}
+          <Button size="sm" variant="ghost" onClick={() => setShowExport(true)}>
+            Export image
+          </Button>
         </div>
       )}
 
-      {(poses.length > 0 || (crystalPath && showCrystal)) && (
+      {(poses.length > 0 || (crystalPath && style.showCrystal)) && (
         <div className="absolute right-3 top-3 space-y-1 rounded-xl border border-line bg-surface-1 px-3 py-2 backdrop-blur">
           {poses.map((pose, index) => (
             <LegendRow
               key={pose.path}
-              colour={POSE_COLOURS[index % POSE_COLOURS.length]}
+              colour={style.poseColours[index % style.poseColours.length]}
               label={pose.label}
             />
           ))}
-          {crystalPath && showCrystal && (
-            <LegendRow colour={CRYSTAL_COLOUR} label="crystal pose" dashed />
+          {crystalPath && style.showCrystal && (
+            <LegendRow colour={style.crystalColour} label="crystal pose" dashed />
           )}
         </div>
       )}
+
+      {showStyle && (
+        <StylePanel
+          style={style}
+          set={set}
+          poseCount={poses.length}
+          onClose={() => setShowStyle(false)}
+          onReset={() => setStyle({ ...DEFAULT_STYLE })}
+        />
+      )}
+
+      {showExport && (
+        <ExportDialog
+          scene={scene}
+          style={style}
+          title={title}
+          view={currentView()}
+          onClose={() => setShowExport(false)}
+        />
+      )}
     </div>
+  )
+}
+
+function Swatch({ label, value, onChange }) {
+  return (
+    <label className="flex items-center justify-between gap-3 text-2xs text-ink-1">
+      <span>{label}</span>
+      <input
+        type="color"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="h-6 w-10 cursor-pointer rounded border border-line bg-transparent p-0"
+      />
+    </label>
+  )
+}
+
+function Slider({ label, value, onChange, min = 0, max = 1, step = 0.05 }) {
+  return (
+    <label className="block text-2xs text-ink-1">
+      <span className="flex justify-between">
+        <span>{label}</span>
+        <span className="font-mono text-ink-2">{Number(value).toFixed(2)}</span>
+      </span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(event) => onChange(Number(event.target.value))}
+        className="mt-1 w-full accent-accent"
+      />
+    </label>
+  )
+}
+
+function StylePanel({ style, set, poseCount, onClose, onReset }) {
+  return (
+    <div className="absolute bottom-16 left-3 z-10 w-64 space-y-3 rounded-xl border border-line bg-surface-0 p-3 shadow-xl">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-semibold text-ink-1">Appearance</p>
+        <Button size="sm" variant="ghost" onClick={onClose}>
+          Done
+        </Button>
+      </div>
+
+      <Field label="Protein colouring">
+        <Select
+          value={style.cartoonScheme}
+          onChange={(event) => set({ cartoonScheme: event.target.value })}
+        >
+          {CARTOON_SCHEMES.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      {style.cartoonScheme === 'solid' && (
+        <Swatch
+          label="Protein"
+          value={style.cartoonColour}
+          onChange={(cartoonColour) => set({ cartoonColour })}
+        />
+      )}
+      <Slider
+        label="Protein opacity"
+        value={style.cartoonOpacity}
+        onChange={(cartoonOpacity) => set({ cartoonOpacity })}
+        min={0.1}
+        max={1}
+      />
+
+      {style.surface && (
+        <>
+          <Swatch
+            label="Surface"
+            value={style.surfaceColour}
+            onChange={(surfaceColour) => set({ surfaceColour })}
+          />
+          <Slider
+            label="Surface opacity"
+            value={style.surfaceOpacity}
+            onChange={(surfaceOpacity) => set({ surfaceOpacity })}
+            min={0.1}
+            max={1}
+          />
+        </>
+      )}
+
+      {Array.from({ length: Math.min(poseCount, 6) }).map((_, index) => (
+        <Swatch
+          key={index}
+          label={`Pose ${index + 1}`}
+          value={style.poseColours[index]}
+          onChange={(colour) => {
+            const poseColours = [...style.poseColours]
+            poseColours[index] = colour
+            set({ poseColours })
+          }}
+        />
+      ))}
+
+      <Swatch
+        label="Crystal ligand"
+        value={style.crystalColour}
+        onChange={(crystalColour) => set({ crystalColour })}
+      />
+      <Swatch label="Search box" value={style.boxColour} onChange={(boxColour) => set({ boxColour })} />
+
+      <Field label="Background">
+        <Select
+          value={style.background}
+          onChange={(event) => set({ background: event.target.value })}
+        >
+          {Object.entries(BACKGROUNDS).map(([key, value]) => (
+            <option key={key} value={key}>
+              {value.label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+
+      <Button size="sm" variant="ghost" className="w-full" onClick={onReset}>
+        Reset to defaults
+      </Button>
+    </div>
+  )
+}
+
+// Journal column widths. A figure drawn at the width it will be printed
+// needs no rescaling, which is what keeps line weights and type sizes
+// honest once it is placed.
+const WIDTHS = [
+  ['89', 'Single column · 89 mm'],
+  ['120', 'Intermediate · 120 mm'],
+  ['183', 'Double column · 183 mm'],
+  ['247', 'Full page · 247 mm'],
+]
+
+const MAX_PIXELS = 36e6 // about 6000 x 6000; beyond this WebGL contexts start failing
+
+function ExportDialog({ scene, style, title, view, onClose }) {
+  const [widthMm, setWidthMm] = useState('183')
+  const [dpi, setDpi] = useState('300')
+  const [aspect, setAspect] = useState('4:3')
+  const [busy, setBusy] = useState(false)
+  const [saved, setSaved] = useState('')
+  const [error, setError] = useState('')
+
+  const [aw, ah] = aspect.split(':').map(Number)
+  const widthPx = Math.round((Number(widthMm) / 25.4) * Number(dpi))
+  const heightPx = Math.round((widthPx * ah) / aw)
+  const tooBig = widthPx * heightPx > MAX_PIXELS
+
+  async function run() {
+    setBusy(true)
+    setError('')
+    setSaved('')
+    try {
+      const dataUrl = await renderToPng(scene, style, { widthPx, heightPx, view })
+      const name = `${title.replace(/[^\w.-]+/g, '_')}_${widthMm}mm_${dpi}dpi.png`
+      const outcome = await saveDataUrl(dataUrl, name)
+      setSaved(outcome.cancelled ? '' : outcome.path || name)
+    } catch (exc) {
+      setError(String(exc.message || exc))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Lightbox
+      title="Export the 3D view"
+      subtitle="Rendered at the size it will be printed, from the camera on screen"
+      onClose={onClose}
+    >
+      <div className="mx-auto max-w-md space-y-3">
+        <Field label="Width" hint="The printed width. Drawing at final size keeps line weights true.">
+          <Select value={widthMm} onChange={(event) => setWidthMm(event.target.value)}>
+            {WIDTHS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+
+        <Field label="Resolution" hint="300 dpi is the usual minimum; 600 for line-heavy figures.">
+          <Select value={dpi} onChange={(event) => setDpi(event.target.value)}>
+            <option value="150">150 dpi — drafts and slides</option>
+            <option value="300">300 dpi — journal minimum</option>
+            <option value="600">600 dpi — line art</option>
+          </Select>
+        </Field>
+
+        <Field label="Shape">
+          <Select value={aspect} onChange={(event) => setAspect(event.target.value)}>
+            <option value="4:3">Landscape 4:3</option>
+            <option value="1:1">Square</option>
+            <option value="3:4">Portrait 3:4</option>
+            <option value="16:9">Wide 16:9</option>
+          </Select>
+        </Field>
+
+        <p className="text-2xs text-ink-2">
+          Output: {widthPx} × {heightPx} px
+          {style.background === 'transparent' && ' · transparent background'}
+        </p>
+
+        {tooBig && (
+          <Note tone="warn">
+            {widthPx} × {heightPx} px is past what a WebGL canvas reliably
+            allocates. Lower the resolution or the width, or the render will
+            come back blank.
+          </Note>
+        )}
+
+        <Note tone="plain">
+          The camera, colours and representation are taken from the view
+          behind this dialog, so what you framed is what is written.
+        </Note>
+
+        {saved && <Note tone="good">Saved to {saved}</Note>}
+        {error && <Note tone="bad">{error}</Note>}
+
+        <Button className="w-full" variant="primary" onClick={run} disabled={busy || tooBig}>
+          {busy ? 'Rendering…' : 'Render and save PNG'}
+        </Button>
+      </div>
+    </Lightbox>
   )
 }
 
