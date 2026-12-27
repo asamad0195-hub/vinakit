@@ -1,0 +1,25 @@
+AutoDock Vina
+-------------
+
+This folder holds the licence for AutoDock Vina, which is redistributed
+inside the vinakit desktop bundle as an unmodified binary.
+
+  Project   AutoDock Vina
+  Upstream  https://github.com/ccsb-scripps/AutoDock-Vina
+  Licence   Apache License 2.0 (see LICENSE in this folder)
+  Copyright Dr. Oleg Trott, The Scripps Research Institute,
+            and the AutoDock Vina contributors
+
+The binary shipped in the bundle is the official release build, downloaded
+from the project's GitHub releases by packaging/install_vina.py and copied
+in by packaging/vinakit.spec. No source change is made to it.
+
+If you use Vina in published work, cite:
+
+  J. Eberhardt, D. Santos-Martins, A. F. Tillack, S. Forli.
+  AutoDock Vina 1.2.0: New Docking Methods, Expanded Force Field, and
+  Python Bindings. Journal of Chemical Information and Modeling (2021).
+
+  O. Trott, A. J. Olson. AutoDock Vina: improving the speed and accuracy of
+  docking with a new scoring function, efficient optimization and
+  multithreading. Journal of Computational Chemistry (2010).

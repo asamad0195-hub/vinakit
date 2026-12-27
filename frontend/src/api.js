@@ -24,7 +24,20 @@ async function request(path, options = {}) {
 
 export const api = {
   health: () => request('/api/health'),
+  saveFile: (payload) =>
+    request('/api/save', { method: 'POST', body: JSON.stringify(payload) }),
+  reveal: (path) =>
+    request('/api/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   doctor: () => request('/api/doctor'),
+  updateStatus: (fetchRemote = true) =>
+    request(`/api/update?fetch=${fetchRemote ? 'true' : 'false'}`),
+  updateApply: () => request('/api/update', { method: 'POST' }),
+  updateSettings: (payload) =>
+    request('/api/update/settings', { method: 'POST', body: JSON.stringify(payload) }),
+
+  workspace: () => request('/api/workspace'),
+  setWorkspace: (payload) =>
+    request('/api/workspace', { method: 'POST', body: JSON.stringify(payload) }),
 
   listJobs: () => request('/api/jobs'),
   job: (id, withLog = false) => request(`/api/jobs/${id}${withLog ? '?log=true' : ''}`),
@@ -51,11 +64,22 @@ export const api = {
     }),
   admetFor: (smiles) =>
     request('/api/admet', { method: 'POST', body: JSON.stringify({ smiles }) }),
-  diagram: (runId, ligand, pose, includeVdw) =>
-    request(
+  diagram: (runId, ligand, pose, includeVdw, options = {}) => {
+    const { theme = 'dark', width, height, cutoff, kinds } = options
+    // An empty or absent list means "no filter"; the server treats a list
+    // it is given as authoritative, so sending one by accident would blank
+    // the figure.
+    const chosen = Array.isArray(kinds) && kinds.length ? kinds.join(',') : ''
+    const extra =
+      (width ? `&width=${Math.round(width)}` : '') +
+      (height ? `&height=${Math.round(height)}` : '') +
+      (cutoff ? `&cutoff=${cutoff}` : '') +
+      (chosen ? `&kinds=${encodeURIComponent(chosen)}` : '')
+    return request(
       `/api/runs/${encodeURIComponent(runId)}/diagram?ligand=${encodeURIComponent(ligand)}` +
-        `&pose=${pose}&include_vdw=${includeVdw ? 'true' : 'false'}`,
-    ),
+        `&pose=${pose}&include_vdw=${includeVdw ? 'true' : 'false'}&theme=${theme}${extra}`,
+    )
+  },
 
   fileUrl: (path, format) =>
     `/api/file?path=${encodeURIComponent(path)}` + (format ? `&format=${format}` : ''),
@@ -83,6 +107,21 @@ export const api = {
   },
 
   // Fetch a PDB entry and describe it, before committing to a run.
+  renderComposite: (runId, payload) =>
+    request(`/api/runs/${encodeURIComponent(runId)}/composite`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  resolvePubchem: (queries) =>
+    request('/api/pubchem/resolve', {
+      method: 'POST',
+      body: JSON.stringify({ queries }),
+    }),
+
+  sitePreview: (payload) =>
+    request('/api/site/preview', { method: 'POST', body: JSON.stringify(payload) }),
+
   fetchStructure: (pdbId) =>
     request('/api/structure/fetch', {
       method: 'POST',

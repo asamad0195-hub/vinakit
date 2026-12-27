@@ -5,9 +5,96 @@ all work on macOS, Windows and Linux.
 
 | | Use it when | Effort |
 |---|---|---|
-| [Conda](#1-conda-recommended) | You want the app working and will run it from a terminal or a shortcut | One command, a few minutes |
+| [The installer script](#0-the-installer-script) | Almost always | One command |
+| [Conda, by hand](#1-conda-recommended) | You want to see every step, or to deviate from one | Four commands, a few minutes |
 | [pip](#2-pip) | You already have a working RDKit environment | One command |
 | [A frozen bundle](#3-building-a-standalone-bundle) | You are handing the app to someone with no Python | Build it yourself per platform |
+
+## 0. The installer script
+
+```bash
+git clone https://github.com/asamad0195-hub/vinakit.git
+cd vinakit
+./install.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It does what the rest of this page describes: finds a working conda or
+offers to install Miniforge, builds the `vinakit` environment, installs
+the AutoDock Vina package that suits the platform, installs vinakit, and
+runs `doctor`.
+
+It never calls `conda activate`. That is the one failure this page spends
+most of its length on, and it disappears if nothing depends on shell
+state: every step runs through an absolute path into the environment, and
+the script proves the interpreter is inside that environment before it
+installs anything into it.
+
+Safe to re-run: an existing environment is updated, not rebuilt, and
+nothing is pruned from it -- a second run cannot take away a package you
+installed yourself.
+
+Options worth knowing (`--help` lists them all):
+
+| | |
+|---|---|
+| `--name NAME` | a different environment name |
+| `--extras ""` | the command-line tool only, no app or analysis extras |
+| `--skip-vina` | leave AutoDock Vina out |
+| `--no-shortcut` | do not add the app to the application list or desktop |
+| `--env-file PATH` | build from a different conda environment file |
+| `-y`, `--yes` | do not prompt; install Miniforge if it is missing |
+
+On Windows the same options are PowerShell-style: `-Name`, `-Extras`,
+`-SkipVina`, `-NoShortcut`, `-EnvFile`, `-Yes`.
+
+### What it leaves behind
+
+A launcher, so the app can be started without remembering a command in an
+activated environment:
+
+| | |
+|---|---|
+| macOS | `vinakit.app` in Applications, and an alias on the desktop |
+| Windows | a Start Menu entry, so it appears in the app list and in search, and a desktop shortcut |
+| Linux | a `.desktop` entry in `~/.local/share/applications`, and one on the desktop |
+
+Each one runs the `vinakit-app` entry point by absolute path, so nothing
+has to be activated first and nothing depends on `PATH`. Add or remove
+them at any time:
+
+```bash
+vinakit shortcut              # application list and desktop
+vinakit shortcut --no-desktop # application list only
+vinakit shortcut --remove
+```
+
+## 0.1 Staying up to date
+
+The installer leaves a git clone with an editable install pointing at it,
+so an update is a fast-forward and a restart:
+
+```bash
+vinakit update                # what is available
+vinakit update --apply        # install it
+```
+
+The app does the same thing under **Environment > Updates**, where there
+are two settings: look for updates when the app starts (on by default --
+one background request that never delays the window), and install them
+automatically (off by default).
+
+It only ever fast-forwards, and it will not touch a clone with
+uncommitted changes or one whose branch has diverged -- it says which, and
+leaves the work alone. When an update changes `environment.yml` it says to
+run the installer again rather than solving the environment itself; a
+half-solved environment is worse than an outdated one.
+
+Read the rest of this page if the script fails, or if you want to know
+why each step is what it is.
 
 Whichever you choose, finish with:
 
@@ -213,7 +300,7 @@ brew install autodock-vina               # macOS
 ```
 
 On Windows, either run `python packaging/install_vina.py` or download
-`vina_1.2.5_win.exe` from the [AutoDock Vina
+`vina_1.2.7_win.exe` from the [AutoDock Vina
 releases](https://github.com/ccsb-scripps/AutoDock-Vina/releases) and put
 it on your `PATH`. conda-forge has no Windows build of Vina, for either
 architecture.
@@ -261,6 +348,12 @@ Or sidestep it: `conda install -c conda-forge gemmi`.
 
 This produces a `vinakit.app` on macOS or a `vinakit` folder with
 `vinakit.exe` on Windows, which runs without Python installed.
+
+**The supported route is the installer script above.** This one is here
+for handing the app to someone with no Python at all, and it is not
+exercised on every change, so expect to debug it. It also gives up the
+updater: a frozen bundle has no clone to pull into, and `vinakit update`
+says so rather than pretending.
 
 **Build it on the platform you are targeting.** PyInstaller does not
 cross-compile; a macOS bundle must be built on macOS, a Windows one on

@@ -364,6 +364,33 @@ def to_mol2(
     return record
 
 
+def _distinct_target(out_dir: Path, source: Path, taken: set[Path]) -> Path:
+    """A destination for ``source`` that no earlier source already claimed.
+
+    The plain stem is preferred, because that is the name people expect.
+    Only when it is already spoken for does the name grow: first by the
+    source's format, which is what usually distinguishes two files with
+    the same stem, and then by a counter, so the function always
+    terminates.
+    """
+    candidate = out_dir / f"{source.stem}.mol2"
+    if candidate not in taken:
+        return candidate
+
+    suffix = source.suffix.lstrip(".").lower()
+    if suffix:
+        candidate = out_dir / f"{source.stem}_from_{suffix}.mol2"
+        if candidate not in taken:
+            return candidate
+
+    index = 2
+    while True:
+        candidate = out_dir / f"{source.stem}_{index}.mol2"
+        if candidate not in taken:
+            return candidate
+        index += 1
+
+
 def to_mol2_many(
     sources: list[Path | str],
     out_dir: Path | str,
@@ -371,13 +398,23 @@ def to_mol2_many(
     poses: Optional[int] = None,
     charges: str = "gasteiger",
 ) -> list[ConversionRecord]:
-    """Convert several files into one directory, continuing past failures."""
+    """Convert several files into one directory, continuing past failures.
+
+    Destinations are made distinct before anything is written. Two sources
+    can share a stem and differ only in extension or folder -- a run holds
+    both ``poses/x_out_pose1.pdbqt`` and ``interactions/x_out_pose1.sdf``
+    -- and naming the output after the stem alone silently overwrote the
+    first conversion with the second. The caller got two successful
+    records and one file, with no indication which had survived.
+    """
     out_dir = Path(out_dir).expanduser()
     out_dir.mkdir(parents=True, exist_ok=True)
     records: list[ConversionRecord] = []
+    taken: set[Path] = set()
     for item in sources:
         item = Path(item)
-        target = out_dir / f"{item.stem}.mol2"
+        target = _distinct_target(out_dir, item, taken)
+        taken.add(target)
         try:
             records.append(
                 to_mol2(item, target, poses=poses, charges=charges)

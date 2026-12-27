@@ -28,6 +28,86 @@ from ..logging_setup import get_logger
 
 log = get_logger("app.server")
 
+#: What the launch-time check did, if anything, so the first page load can
+#: say so. A dict rather than a flag because the panel shows the steps.
+_launch_update: dict = {}
+
+
+def update_preferences() -> dict:
+    """When updates are looked for, and whether they install themselves."""
+    from . import settings as settings_mod
+
+    stored = settings_mod.load()
+    check = stored.get("update_check_on_launch")
+    auto = stored.get("update_auto_install")
+    return {
+        # Looking is the default: an install that silently rots is worse
+        # than one that mentions a new version on the Environment page.
+        "check_on_launch": True if check is None else bool(check),
+        # Installing is not. Code changing under someone mid-study, without
+        # them asking, is not a thing to do by default.
+        "auto_install": bool(auto),
+    }
+
+
+def check_for_updates_at_launch() -> dict:
+    """Look for an update once, and install it if that was asked for.
+
+    Runs on a background thread so a slow or unreachable remote cannot hold
+    up the window opening. Every failure is swallowed into the result: not
+    being able to reach GitHub is not a reason for the app not to start.
+    """
+    from .. import update as update_mod
+
+    preferences = update_preferences()
+    if not preferences["check_on_launch"]:
+        return {}
+    try:
+        state = update_mod.status(fetch=True)
+    except Exception as error:  # pragma: no cover - defensive
+        log.warning("the update check failed: %s", error)
+        return {}
+
+    if state.error or state.behind == 0:
+        return {"checked": True, "behind": state.behind, "error": state.error}
+
+    log.info("%d new commits on origin/%s", state.behind, state.branch)
+    if not preferences["auto_install"]:
+        return {"checked": True, "behind": state.behind, "installed": False}
+
+    if not state.updatable:
+        log.info("not installing automatically: %s", state.blocked_because)
+        return {
+            "checked": True,
+            "behind": state.behind,
+            "installed": False,
+            "error": state.blocked_because,
+        }
+
+    result = update_mod.apply()
+    log.info("installed an update automatically: ok=%s", result["ok"])
+    return {
+        "checked": True,
+        "behind": state.behind,
+        "installed": result["ok"],
+        "steps": result["steps"],
+        "restart_required": result["restart_required"],
+        "rerun_installer": result["rerun_installer"],
+        "error": result["error"],
+    }
+
+
+def _start_launch_check() -> None:
+    """Fire the launch-time check on a thread, once per process."""
+    import threading
+
+    def run() -> None:
+        global _launch_update
+        _launch_update = check_for_updates_at_launch()
+
+    threading.Thread(target=run, name="vinakit-update-check", daemon=True).start()
+
+
 try:  # pragma: no cover - exercised by the absence of the dependency
     # `from __future__ import annotations` turns every annotation into a
     # string, and FastAPI resolves those against this module's globals — not
@@ -75,6 +155,8 @@ def create_app(workspace: Optional[Path] = None):
     from .. import poses as poses_mod
     from .. import variants as variants_mod
     from ..pdbio import load_structure
+    from . import desktop
+    from . import settings
     from .jobs import JobManager
 
     root = Path(workspace or default_workspace()).expanduser().resolve()
@@ -99,12 +181,22 @@ def create_app(workspace: Optional[Path] = None):
 
     # -- helpers -----------------------------------------------------------
 
+    def current_root() -> Path:
+        """The results folder in force right now.
+
+        Read from app state on every call rather than captured once: the
+        user can move the results folder while the app is running, and a
+        path checked against the old root would then be refused.
+        """
+        return Path(app.state.workspace)
+
     def safe_path(raw: str) -> Path:
         """Resolve a client-supplied path, refusing anything outside root.
 
         ``resolve()`` follows symlinks, so a link planted inside the
         workspace cannot be used to read elsewhere either.
         """
+        root = current_root()
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = root / candidate
@@ -117,7 +209,9 @@ def create_app(workspace: Optional[Path] = None):
         return resolved
 
     def run_dir(run_id: str) -> Path:
-        path = safe_path(run_id if os.path.isabs(run_id) else str(root / run_id))
+        path = safe_path(
+            run_id if os.path.isabs(run_id) else str(current_root() / run_id)
+        )
         if not path.is_dir():
             raise HTTPException(status_code=404, detail=f"no run directory {run_id}")
         return path
@@ -129,8 +223,184 @@ def create_app(workspace: Optional[Path] = None):
         return {
             "ok": True,
             "version": _version(),
-            "workspace": str(root),
+            "workspace": str(current_root()),
+            # The UI needs this to decide how to hand a file over. In a
+            # native window an <a download> navigates instead of saving,
+            # which strands the user; there it must ask the server for a
+            # save dialog instead.
+            "desktop": desktop.available(),
         }
+
+    @app.get("/api/workspace")
+    def get_workspace() -> dict[str, Any]:
+        """Where results are being written, and whether that can be changed."""
+        current = current_root()
+        usable = os.access(current, os.W_OK)
+        return {
+            "path": str(current),
+            "writable": usable,
+            "is_default": str(current) == str(Path.home() / "vinakit-runs"),
+            "can_browse": desktop.available(),
+            "pinned_by_env": bool(os.environ.get("VINAKIT_WORKSPACE")),
+            "n_runs": sum(
+                1
+                for entry in current.iterdir()
+                if entry.is_dir() and not entry.name.startswith(".")
+            )
+            if current.is_dir()
+            else 0,
+        }
+
+    @app.post("/api/workspace")
+    def set_workspace(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Move the results folder.
+
+        Existing runs are left where they are: moving gigabytes of output
+        behind a single click is not something to do on the user's behalf.
+        The previous folder can be chosen again to get back to them, and the
+        answer says how many runs the new folder already holds.
+        """
+        if os.environ.get("VINAKIT_WORKSPACE"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the results folder is pinned by the VINAKIT_WORKSPACE "
+                    "environment variable; unset it to choose one here"
+                ),
+            )
+
+        if payload.get("browse"):
+            picked = desktop.pick_folder(str(current_root()))
+            if picked is None:
+                return {"cancelled": True, "path": str(current_root())}
+            target = picked
+        else:
+            raw = str(payload.get("path") or "").strip()
+            if not raw:
+                raise HTTPException(status_code=400, detail="give a path to use")
+            target = Path(raw).expanduser()
+
+        try:
+            target = target.resolve()
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise HTTPException(
+                status_code=400, detail=f"cannot use that folder: {error}"
+            ) from error
+
+        if not os.access(target, os.W_OK):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{target} is not writable",
+            )
+
+        app.state.workspace = target
+        manager.workspace = target
+        stored = settings.save({"workspace": str(target)})
+        return {
+            "cancelled": False,
+            "path": str(target),
+            "remembered": stored,
+            "n_runs": sum(
+                1
+                for entry in target.iterdir()
+                if entry.is_dir() and not entry.name.startswith(".")
+            ),
+        }
+
+    @app.post("/api/save")
+    def save_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Write an export to disk.
+
+        Takes either ``path`` (a file already in the workspace) or
+        ``content`` (text or base64 the page generated).
+
+        By default it writes straight into the results folder's ``exports``
+        directory and says where it went. It used to always raise a native
+        save dialog instead, which is modal: the request did not return
+        until someone answered it, and nothing on the page said a dialog was
+        waiting, so an export looked like a button that did nothing. The
+        dialog is now opt-in through ``ask``, for when the user really does
+        want to put the file somewhere else.
+        """
+        suggested = str(payload.get("name") or "vinakit-export")
+        wants_dialog = bool(payload.get("ask")) and desktop.available()
+
+        if not wants_dialog:
+            target = current_root() / "exports" / Path(suggested).name
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if payload.get("path"):
+                    source = safe_path(str(payload["path"]))
+                    if not source.is_file():
+                        raise HTTPException(
+                            status_code=404, detail=f"no such file: {source}"
+                        )
+                    shutil.copyfile(source, target)
+                elif payload.get("content") is not None:
+                    raw = str(payload["content"])
+                    if payload.get("base64"):
+                        import base64
+
+                        try:
+                            data = base64.b64decode(raw, validate=True)
+                        except Exception as error:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"content is not valid base64: {error}",
+                            ) from error
+                    else:
+                        data = raw.encode("utf-8")
+                    target.write_bytes(data)
+                else:
+                    raise HTTPException(
+                        status_code=400, detail="give a path or content"
+                    )
+            except OSError as error:
+                raise HTTPException(
+                    status_code=500, detail=f"could not write {target}: {error}"
+                ) from error
+            return {
+                "supported": True,
+                "saved": str(target),
+                "cancelled": False,
+                "can_reveal": desktop.available(),
+            }
+
+        if payload.get("path"):
+            source = safe_path(str(payload["path"]))
+            if not source.is_file():
+                raise HTTPException(status_code=404, detail=f"no such file: {source}")
+            target = desktop.save_copy(source, suggested)
+        elif payload.get("content") is not None:
+            raw = str(payload["content"])
+            if payload.get("base64"):
+                import base64
+
+                try:
+                    data = base64.b64decode(raw, validate=True)
+                except Exception as error:
+                    raise HTTPException(
+                        status_code=400, detail=f"content is not valid base64: {error}"
+                    ) from error
+            else:
+                data = raw.encode("utf-8")
+            target = desktop.save_bytes(data, suggested)
+        else:
+            raise HTTPException(status_code=400, detail="give a path or content")
+
+        return {
+            "supported": True,
+            "saved": str(target) if target else None,
+            "cancelled": target is None,
+            "can_reveal": True,
+        }
+
+    @app.post("/api/reveal")
+    def reveal_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Show a file in Finder/Explorer."""
+        target = safe_path(str(payload.get("path") or ""))
+        return {"ok": desktop.reveal(target)}
 
     @app.get("/api/doctor")
     def doctor() -> dict[str, Any]:
@@ -157,6 +427,61 @@ def create_app(workspace: Optional[Path] = None):
             "ready": not missing,
             "missing_required": [e["name"] for e in missing],
         }
+
+    # -- updates -----------------------------------------------------------
+
+    @app.get("/api/update")
+    def update_status(fetch: bool = Query(True)) -> dict[str, Any]:
+        """Whether a newer version is available, and the preferences.
+
+        ``fetch`` false answers from the last fetch without touching the
+        network, which is what a page that is merely being redrawn wants.
+        """
+        from .. import update as update_mod
+
+        state = update_mod.status(fetch=fetch)
+        return {
+            "status": state.as_dict(),
+            "settings": update_preferences(),
+            "applied_at_launch": _launch_update.copy(),
+        }
+
+    @app.post("/api/update")
+    def update_apply() -> dict[str, Any]:
+        """Fast-forward this installation."""
+        from .. import update as update_mod
+
+        result = update_mod.apply()
+        log.info(
+            "update requested: ok=%s restart=%s", result["ok"], result["restart_required"]
+        )
+        return result
+
+    @app.post("/api/update/settings")
+    def update_settings(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Change when updates are looked for, and whether they install."""
+        values: dict[str, Any] = {}
+        if "check_on_launch" in payload:
+            values["update_check_on_launch"] = bool(payload["check_on_launch"])
+        if "auto_install" in payload:
+            values["update_auto_install"] = bool(payload["auto_install"])
+        if not values:
+            raise HTTPException(
+                status_code=400,
+                detail="give check_on_launch, auto_install, or both",
+            )
+        # The two settings only make sense together, and either one can be
+        # sent on its own, so the pair is kept coherent here rather than
+        # relying on the interface to prevent the nonsensical combination.
+        # Installing without looking cannot happen, and leaving "install
+        # automatically" switched on while nothing ever looks would be a
+        # setting that silently does nothing.
+        if values.get("update_auto_install"):
+            values["update_check_on_launch"] = True
+        if values.get("update_check_on_launch") is False:
+            values["update_auto_install"] = False
+        settings.save(values)
+        return {"settings": update_preferences()}
 
     # -- jobs --------------------------------------------------------------
 
@@ -201,14 +526,14 @@ def create_app(workspace: Optional[Path] = None):
     @app.post("/api/runs/screen")
     def start_screen(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Run the whole pipeline."""
-        args, label, outdir = _screen_args(payload, root)
+        args, label, outdir = _screen_args(payload, current_root())
         job = manager.submit(args, kind="screen", label=label, outdir=outdir)
         return job.as_dict()
 
     @app.post("/api/runs/prep-receptor")
     def start_prep_receptor(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        source = _structure_source(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "receptor")
+        source = _structure_source(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "receptor")
         args = ["prep-receptor", source, "-o", str(outdir), "--non-interactive"]
         args += _common_receptor_args(payload)
         job = manager.submit(args, kind="prep-receptor", label=source, outdir=outdir)
@@ -216,8 +541,8 @@ def create_app(workspace: Optional[Path] = None):
 
     @app.post("/api/runs/prep-ligands")
     def start_prep_ligands(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        ligands = _materialise_ligands(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "ligands")
+        ligands = _materialise_ligands(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "ligands")
         args = ["prep-ligands", str(ligands), "-o", str(outdir), "--non-interactive"]
         if payload.get("ph") is not None:
             args += ["--ph", str(payload["ph"])]
@@ -228,8 +553,8 @@ def create_app(workspace: Optional[Path] = None):
 
     @app.post("/api/runs/box")
     def start_box(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        source = _structure_source(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "box")
+        source = _structure_source(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "box")
         args = ["box", source, "-o", str(outdir), "--non-interactive"]
         if payload.get("site_ligand"):
             args += ["--site-ligand", str(payload["site_ligand"])]
@@ -241,6 +566,172 @@ def create_app(workspace: Optional[Path] = None):
         return job.as_dict()
 
     # -- fetching a structure ---------------------------------------------
+
+    @app.post("/api/pubchem/resolve")
+    def pubchem_resolve(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Turn compound names or CIDs into SMILES.
+
+        PubChem lookup existed only in the CLI, so anyone working in the
+        window had to find a SMILES string elsewhere and paste it in --
+        for compounds the toolkit could already fetch by name.
+
+        No SDF is requested: the ligand box wants a SMILES line, and
+        asking for structures as well would make a ten-name lookup slow
+        for nothing.
+        """
+        from .. import pubchem
+
+        raw = payload.get("queries") or []
+        if isinstance(raw, str):
+            raw = [line for line in raw.splitlines()]
+        queries = [str(q).strip() for q in raw if str(q).strip()]
+        if not queries:
+            raise HTTPException(status_code=400, detail="name at least one compound")
+        if len(queries) > 50:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"{len(queries)} compounds at once. PubChem asks for no more "
+                    "than five requests a second, so the app caps a lookup at 50; "
+                    "use `vinakit fetch` for a larger library."
+                ),
+            )
+
+        found, failed = pubchem.fetch_many(queries, with_sdf=False)
+        return {
+            "found": [
+                {
+                    "query": c.query,
+                    "cid": c.cid,
+                    "name": c.label,
+                    "smiles": c.smiles,
+                    "formula": c.formula,
+                    "molecular_weight": c.molecular_weight,
+                    "url": c.url,
+                }
+                for c in found
+            ],
+            "failed": [
+                {"query": f.query, "reason": f.reason, "kind": f.kind} for f in failed
+            ],
+        }
+
+    @app.post("/api/site/preview")
+    def site_preview(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """The grid box a site specification would produce, without running.
+
+        Choosing a site blind -- typing coordinates into a form and hoping
+        -- is how a run ends up searching the wrong face of a protein, or a
+        volume Vina cannot sample. This computes the same box the pipeline
+        would, in process and in milliseconds, so the UI can draw it over
+        the structure while the choice is still being made. It writes
+        nothing and creates no run directory, unlike ``/api/runs/box``.
+        """
+        from .. import gridbox
+
+        path = safe_path(str(payload.get("path") or ""))
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail=f"no such file: {path}")
+
+        mode = str(payload.get("mode") or "ligand")
+        model = int(payload.get("model") or 1)
+
+        try:
+            structure = load_structure(path)
+        except Exception as error:
+            raise HTTPException(
+                status_code=400, detail=f"could not read the structure: {error}"
+            ) from error
+
+        try:
+            if mode == "blind":
+                candidate = gridbox.blind_candidate(structure, model=model)
+                grid = gridbox.box_from_candidate(candidate, structure, model=model)
+            elif mode == "residues":
+                specs = [
+                    s.strip()
+                    for s in str(payload.get("residues") or "").replace(";", ",").split(",")
+                    if s.strip()
+                ]
+                if not specs:
+                    return {"ok": False, "error": "name at least one residue"}
+                candidate = gridbox.candidate_from_residues(
+                    structure, specs, model=model
+                )
+                grid = gridbox.box_from_candidate(candidate, structure, model=model)
+            elif mode == "ligand":
+                wanted = str(payload.get("ligand") or "").strip().upper()
+                candidates = gridbox.find_ligand_candidates(
+                    structure, model=model, buffer_het=defaults.BUFFER_HET
+                )
+                if not candidates:
+                    return {
+                        "ok": False,
+                        "error": "no bound ligand large enough to mark a site",
+                    }
+                chosen = next(
+                    (c for c in candidates if wanted and wanted in c.label.upper()),
+                    candidates[0],
+                )
+                grid = gridbox.box_from_candidate(chosen, structure, model=model)
+            elif mode == "box":
+                centre = payload.get("center") or {}
+                size = payload.get("size") or {}
+                try:
+                    centre_vec = (
+                        float(centre["x"]), float(centre["y"]), float(centre["z"])
+                    )
+                    size_vec = (float(size["x"]), float(size["y"]), float(size["z"]))
+                except (KeyError, TypeError, ValueError):
+                    return {"ok": False, "error": "give a centre and a size"}
+                if min(size_vec) <= 0:
+                    return {"ok": False, "error": "every box side must be positive"}
+                # A hand-entered box still goes through the same machinery,
+                # so that it is checked and described exactly like a derived
+                # one rather than being trusted because it was typed.
+                candidate = gridbox.blind_candidate(structure, model=model)
+                grid = gridbox.box_from_candidate(
+                    candidate,
+                    structure,
+                    model=model,
+                    override_center=centre_vec,
+                    override_size=size_vec,
+                )
+            else:
+                raise HTTPException(status_code=400, detail=f"unknown mode {mode!r}")
+        except gridbox.SiteNotFound as error:
+            return {"ok": False, "error": str(error)}
+        except HTTPException:
+            raise
+        except Exception as error:
+            return {"ok": False, "error": str(error)}
+
+        lining = list(grid.site_residues)
+        if mode == "box":
+            # A box typed by hand inherits the whole-protein candidate's
+            # residue list, which would claim every residue in the
+            # structure lines the site. Report what is actually inside the
+            # box the user drew instead.
+            lining = _residues_in_box(structure, grid, model=model)
+
+        return {
+            "ok": True,
+            "box": {
+                "center_x": grid.center[0],
+                "center_y": grid.center[1],
+                "center_z": grid.center[2],
+                "size_x": grid.size[0],
+                "size_y": grid.size[1],
+                "size_z": grid.size[2],
+            },
+            "source": grid.source,
+            "detail": grid.detail,
+            "volume": grid.volume,
+            "recommended_exhaustiveness": grid.recommended_exhaustiveness,
+            "site_residues": lining,
+            "clamped": grid.clamped,
+            "warnings": grid.warnings,
+        }
 
     @app.post("/api/structure/fetch")
     def fetch_structure(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -267,7 +758,7 @@ def create_app(workspace: Optional[Path] = None):
         elif raw:
             from .. import alphafold as alphafold_mod
 
-            cache = root / "structures"
+            cache = current_root() / "structures"
             cache.mkdir(parents=True, exist_ok=True)
 
             if alphafold_mod.looks_like_alphafold(raw):
@@ -425,6 +916,37 @@ def create_app(workspace: Optional[Path] = None):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"run_id": run_id, "results": rendered}
 
+    @app.post("/api/runs/{run_id}/composite")
+    def make_composite(
+        run_id: str, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
+        """Assemble chosen panels into one lettered figure at a column width.
+
+        A paper carries one figure with panels a, b, c that a caption refers
+        to, not nine separate plots. ``images`` lets the browser contribute
+        the 3D pocket view as a panel, since nothing on the Python side can
+        render a protein.
+        """
+        directory = run_dir(run_id)
+        keys = [str(k) for k in (payload.get("keys") or [])]
+        images = payload.get("images") or []
+        if not keys and not images:
+            raise HTTPException(status_code=400, detail="choose at least one panel")
+        try:
+            result = figures_mod.render_composite(
+                directory,
+                keys,
+                fmt=str(payload.get("format") or "pdf"),
+                dpi=int(payload.get("dpi") or 300),
+                width=str(payload.get("width") or "double"),
+                transparent=bool(payload.get("transparent")),
+                name=str(payload.get("name") or "figure"),
+                images=images,
+            )
+        except figures_mod.FigureError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"run_id": run_id, **result}
+
     @app.get("/api/figure")
     def get_figure(path: str = Query(...)):
         """Serve a rendered figure, inline for preview or as a download."""
@@ -463,20 +985,41 @@ def create_app(workspace: Optional[Path] = None):
                 status_code=404, detail=f"no such file: {missing[0]}"
             )
 
-        out_dir = (
-            safe_path(str(payload["out_dir"]))
-            if payload.get("out_dir")
-            else sources[0].parent / "mol2"
-        )
         poses = payload.get("poses")
-        records = convert_mod.to_mol2_many(
-            sources,
-            out_dir,
-            poses=int(poses) if poses else None,
-            charges=str(payload.get("charges") or "gasteiger"),
+        charges = str(payload.get("charges") or "gasteiger")
+        explicit_out = (
+            safe_path(str(payload["out_dir"])) if payload.get("out_dir") else None
         )
+
+        # "Written beside the source" has to mean each source, not the
+        # first one. A selection spanning poses/, docked/ and ligands/ was
+        # all being written into whichever folder happened to come first,
+        # so files appeared somewhere the panel had not promised.
+        records = []
+        out_dirs: list[str] = []
+        if explicit_out:
+            records = convert_mod.to_mol2_many(
+                sources, explicit_out, poses=int(poses) if poses else None,
+                charges=charges,
+            )
+            out_dirs.append(str(explicit_out))
+        else:
+            grouped: dict[Path, list[Path]] = {}
+            for source in sources:
+                grouped.setdefault(source.parent, []).append(source)
+            for parent, group in grouped.items():
+                target_dir = parent / "mol2"
+                records.extend(
+                    convert_mod.to_mol2_many(
+                        group, target_dir, poses=int(poses) if poses else None,
+                        charges=charges,
+                    )
+                )
+                out_dirs.append(str(target_dir))
+
         return {
-            "out_dir": str(out_dir),
+            "out_dir": out_dirs[0] if len(out_dirs) == 1 else None,
+            "out_dirs": out_dirs,
             "results": [r.as_dict() for r in records],
         }
 
@@ -604,7 +1147,7 @@ def create_app(workspace: Optional[Path] = None):
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...)) -> dict[str, Any]:
         """Store an uploaded structure or library inside the workspace."""
-        uploads = root / "uploads"
+        uploads = current_root() / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         # Keep the extension (the pipeline dispatches on it) but never trust
         # the rest of the client-supplied name.
@@ -631,7 +1174,9 @@ def create_app(workspace: Optional[Path] = None):
     @app.get("/api/runs")
     def list_runs() -> dict[str, Any]:
         runs: list[dict[str, Any]] = []
-        for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        for entry in sorted(
+            current_root().iterdir(), key=lambda p: p.stat().st_mtime, reverse=True
+        ):
             if not entry.is_dir() or entry.name == "uploads":
                 continue
             runs.append(
@@ -661,10 +1206,14 @@ def create_app(workspace: Optional[Path] = None):
 
         summary_path = directory / "summary.txt"
         config_path = directory / "config.resolved.yaml"
+        summary = summary_path.read_text() if summary_path.exists() else ""
         return {
             "rows": rows,
             "columns": list(rows[0].keys()) if rows else [],
-            "summary": summary_path.read_text() if summary_path.exists() else "",
+            "summary": summary,
+            # The run's own checks, so the table can state what qualifies it
+            # rather than leaving that behind a button.
+            "caveats": _summary_caveats(summary),
             "config": config_path.read_text() if config_path.exists() else "",
             "vina_conf": (directory / "vina.conf").read_text()
             if (directory / "vina.conf").exists()
@@ -718,11 +1267,11 @@ def create_app(workspace: Optional[Path] = None):
         site = set(payload.get("site_residues") or []) or None
 
         try:
-            structure = load_structure(source, cache_dir=root / ".cache")
+            structure = load_structure(source, cache_dir=current_root() / ".cache")
             results = variants_mod.check_structure(
                 structure,
                 chains=chains,
-                cache_dir=root / ".cache",
+                cache_dir=current_root() / ".cache",
                 site_residues=site,
             )
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
@@ -766,8 +1315,22 @@ def create_app(workspace: Optional[Path] = None):
         pose: int = Query(1),
         include_vdw: bool = Query(False),
         fmt: str = Query("json"),
+        theme: str = Query("dark"),
+        width: int = Query(760),
+        height: int = Query(560),
+        cutoff: float = Query(0.0),
+        kinds: str = Query(""),
     ):
-        """2D interaction diagram for one pose."""
+        """2D interaction diagram for one pose.
+
+        ``theme`` picks the canvas: "dark" to read on screen, "paper" for a
+        white background a journal will take without the figure having to be
+        redrawn by hand. The size is a parameter because the diagram was
+        being drawn at one size and then squeezed into whichever column it
+        landed in, which collapsed the residue labels onto each other.
+        """
+        width = max(360, min(int(width), 2400))
+        height = max(300, min(int(height), 2400))
         directory = run_dir(run_id)
         sdf = _find_pose_sdf(directory, ligand, pose)
         if sdf is None:
@@ -779,18 +1342,95 @@ def create_app(workspace: Optional[Path] = None):
                 ),
             )
 
-        by_residue = _residues_for_ligand(directory, ligand)
+        by_residue = dict(_residues_for_ligand(directory, ligand))
+
+        # A distance cutoff adds the residues that line the site but had no
+        # interaction typed for them. They are a different question from
+        # the detected interactions, so they are marked as such rather than
+        # being passed off as contacts.
+        near: dict[str, float] = {}
+        if cutoff > 0:
+            cutoff = max(2.0, min(float(cutoff), 12.0))
+            near = _residues_within(directory, sdf, cutoff)
+            for label in near:
+                # Marked on every residue inside the cutoff, including ones
+                # that already have a record. A residue whose only detected
+                # entry is a van der Waals contact is otherwise dropped as
+                # noise, which would hide residues the user has explicitly
+                # asked to see by distance.
+                by_residue[label] = set(by_residue.get(label, set())) | {"proximity"}
+
+        # Every type present in this pose, counted before any filtering, so
+        # the picker can offer what the pose actually has rather than the
+        # full catalogue of types ProLIF knows how to detect -- a checkbox
+        # for a type with nothing behind it reads as a failed search.
+        available: dict[str, int] = {}
+        for found in by_residue.values():
+            for kind in found:
+                available[kind] = available.get(kind, 0) + 1
+
+        wanted = [part.strip() for part in kinds.split(",") if part.strip()]
+
+        # The atom each interaction runs from, so a spoke starts on the
+        # ligand atom involved instead of on the molecule's outline.
+        anchors = _interaction_anchors(directory, sdf, by_residue)
+
         rendered = depict_mod.render(
             sdf,
             by_residue,
             ligand_name=ligand,
+            display_names=_residue_names(directory),
             include_vdw=include_vdw,
+            kinds=wanted or None,
+            anchors=anchors,
+            theme=theme if theme in depict_mod.THEMES else "dark",
+            width=width,
+            height=height,
         )
         if fmt == "svg":
             if not rendered.ok:
                 raise HTTPException(status_code=500, detail=rendered.error)
             return Response(content=rendered.svg, media_type="image/svg+xml")
-        return rendered.as_dict()
+        payload = rendered.as_dict()
+        payload["cutoff"] = cutoff if cutoff > 0 else None
+        payload["nearest"] = near
+        payload["available"] = available
+        payload["kinds"] = wanted or None
+
+        # The geometry behind the contacts that were actually drawn, for
+        # the 3D view. Filtered to the same residues and types as the
+        # figure, so one control governs both and they cannot disagree.
+        shown = set(rendered.residues)
+        names = _residue_names(directory)
+        lines = []
+        for entry in anchors:
+            if entry["residue"] not in shown:
+                continue
+            kind = entry["kind"]
+            if wanted:
+                if kind not in wanted:
+                    continue
+            elif kind != "proximity" and not include_vdw and kind in depict_mod.NOISY_INTERACTIONS:
+                continue
+            style = depict_mod.INTERACTION_STYLE.get(kind, {})
+            lines.append(
+                {
+                    **entry,
+                    "label": depict_mod._residue_display(entry["residue"], names),
+                    "colour": style.get("colour", "#94a3b8"),
+                    "type_label": style.get("label", kind),
+                }
+            )
+        payload["lines"] = lines
+        payload["labels"] = {
+            kind: style.get("label", kind)
+            for kind, style in depict_mod.INTERACTION_STYLE.items()
+        }
+        payload["colours"] = {
+            kind: style.get("colour", "#94a3b8")
+            for kind, style in depict_mod.INTERACTION_STYLE.items()
+        }
+        return payload
 
     @app.get("/api/runs/{run_id}/admet")
     def run_admet(run_id: str, fragment_mode: bool = Query(False)) -> dict[str, Any]:
@@ -975,6 +1615,355 @@ def _common_receptor_args(payload: dict[str, Any]) -> list[str]:
     return args
 
 
+#: How a validation line appears in a run's summary, e.g.
+#: "  [WARN] box-source: blind docking over the whole protein", optionally
+#: followed by an indented "-> what to do about it".
+_CHECK_LINE = re.compile(r"^\s*\[(WARN|FAIL)\]\s+([a-z0-9-]+):\s*(.+)$", re.I)
+_CHECK_DETAIL = re.compile(r"^\s*->\s*(.+)$")
+
+
+def _summary_caveats(summary: str) -> list[dict[str, str]]:
+    """The run's own validation warnings, as structured entries.
+
+    These are written into summary.txt, which the app showed only behind a
+    "Show report" button. That is the wrong place for them: the single most
+    important thing about a blind run -- that its scores are not comparable
+    between ligands -- was hidden one click away from the ranked table it
+    invalidates. Pulling them out lets the table carry them.
+
+    Duplicates are dropped. The same condition is reported by more than one
+    check (box-geometry repeats what box-volume already said), and a stack
+    of four warnings saying one thing trains people to skip all of them.
+    """
+    caveats: list[dict[str, str]] = []
+    kept: list[str] = []
+    lines = summary.splitlines()
+    for index, line in enumerate(lines):
+        match = _CHECK_LINE.match(line)
+        if not match:
+            continue
+        level, code, message = match.groups()
+        message = message.strip()
+        # One condition is reported by several checks, each phrased a
+        # little differently: box-geometry restates, at length, what
+        # box-source already said in a sentence. Treat a message that
+        # starts with one already kept -- or that one already kept starts
+        # with -- as the same finding, keeping whichever came first, since
+        # the checks are written most-specific first.
+        if any(
+            message.startswith(earlier) or earlier.startswith(message)
+            for earlier in kept
+        ):
+            continue
+        kept.append(message)
+        detail = ""
+        if index + 1 < len(lines):
+            follows = _CHECK_DETAIL.match(lines[index + 1])
+            if follows:
+                detail = follows.group(1).strip()
+        caveats.append(
+            {
+                "level": level.lower(),
+                "code": code.lower(),
+                "message": message,
+                "detail": detail,
+            }
+        )
+    return caveats
+
+
+def _pose_coordinates(sdf: Path) -> list[tuple[float, float, float]]:
+    """Heavy-atom coordinates of the first molecule in an SDF.
+
+    Parsed directly rather than through RDKit: this needs positions only,
+    and a pose that RDKit refuses to sanitise should still be measurable.
+    """
+    points: list[tuple[float, float, float]] = []
+    try:
+        lines = sdf.read_text().splitlines()
+    except OSError:
+        return points
+    if len(lines) < 4:
+        return points
+    try:
+        n_atoms = int(lines[3][0:3])
+    except (ValueError, IndexError):
+        return points
+    for raw in lines[4 : 4 + n_atoms]:
+        parts = raw.split()
+        if len(parts) < 4:
+            continue
+        element = parts[3]
+        if element == "H":
+            continue
+        try:
+            points.append((float(parts[0]), float(parts[1]), float(parts[2])))
+        except ValueError:
+            continue
+    return points
+
+
+def _residues_within(
+    directory: Path, sdf: Path, cutoff: float
+) -> dict[str, float]:
+    """Receptor residues with any heavy atom within ``cutoff`` of the pose.
+
+    This is the question "what is near the ligand", which is separate from
+    "what interaction was detected". ProLIF types an interaction by its own
+    geometry per type; a plain distance says which residues line the site,
+    including the ones making nothing in particular. Returns the closest
+    approach per residue so the caller can report it.
+    """
+    points = _pose_coordinates(sdf)
+    if not points:
+        return {}
+
+    folder = directory / "receptor"
+    source = None
+    for name in ("receptor_h_ordered.pdb", "receptor_clean.pdb", "receptor_h.pdb"):
+        if (folder / name).exists():
+            source = folder / name
+            break
+    if source is None:
+        return {}
+
+    try:
+        from ..pdbio import load_structure as _load
+
+        structure = _load(source)
+        residues = structure.polymer_residues(1)
+    except Exception:
+        return {}
+
+    # A bounding box around the ligand, widened by the cutoff, skips almost
+    # every residue in the protein before any distance is computed.
+    limit = float(cutoff)
+    lo = [min(p[i] for p in points) - limit for i in range(3)]
+    hi = [max(p[i] for p in points) + limit for i in range(3)]
+    squared = limit * limit
+
+    near: dict[str, float] = {}
+    for residue in residues:
+        best = None
+        for atom in residue.atoms:
+            if getattr(atom, "is_hydrogen", False):
+                continue
+            x, y, z = atom.x, atom.y, atom.z
+            if not (lo[0] <= x <= hi[0] and lo[1] <= y <= hi[1] and lo[2] <= z <= hi[2]):
+                continue
+            for px, py, pz in points:
+                d2 = (x - px) ** 2 + (y - py) ** 2 + (z - pz) ** 2
+                if d2 <= squared and (best is None or d2 < best):
+                    best = d2
+        if best is not None:
+            near[residue.label] = round(best**0.5, 2)
+    return near
+
+
+#: Which ligand and receptor elements an interaction of each type can
+#: plausibly run between. ProLIF reports that a residue makes a given
+#: interaction, not which pair of atoms satisfied the criterion, so the
+#: pair is recovered here by taking the closest approach between the atoms
+#: that type of interaction is even capable of using. For a hydrogen bond
+#: or a salt bridge that recovers the donor-acceptor pair; for a
+#: hydrophobic contact, the carbons in contact. It is a reconstruction, and
+#: the figures that use it say so.
+INTERACTION_ATOMS: dict[str, tuple[set[str], set[str]]] = {
+    "hbond_donor": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "hbond_acceptor": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "waterbridge": ({"N", "O", "S"}, {"N", "O", "S"}),
+    "cationic": ({"N", "O"}, {"N", "O"}),
+    "anionic": ({"N", "O"}, {"N", "O"}),
+    "hydrophobic": ({"C", "S", "F", "CL", "BR", "I"}, {"C", "S"}),
+    "pistacking": ({"C", "N"}, {"C", "N"}),
+    "pication": ({"C", "N"}, {"C", "N", "O"}),
+    "halogenbond": ({"F", "CL", "BR", "I"}, {"N", "O", "S"}),
+    "metal": ({"N", "O", "S"}, set()),
+}
+
+
+def _ligand_heavy_atoms(sdf: Path) -> list[tuple[str, tuple[float, float, float]]]:
+    """Heavy atoms of a pose as (element, xyz), in the order RDKit draws them.
+
+    The order matters: the 2D diagram anchors each spoke on an atom by
+    index, and those indices come from the molecule with hydrogens removed.
+    Reading the SDF by hand in the same way keeps one index space for the
+    drawing and the geometry. RDKit is not used because a pose it refuses
+    to sanitise should still be measurable.
+    """
+    atoms: list[tuple[str, tuple[float, float, float]]] = []
+    try:
+        lines = sdf.read_text().splitlines()
+    except OSError:
+        return atoms
+    if len(lines) < 4:
+        return atoms
+    try:
+        n_atoms = int(lines[3][0:3])
+    except (ValueError, IndexError):
+        return atoms
+    for raw in lines[4 : 4 + n_atoms]:
+        parts = raw.split()
+        if len(parts) < 4:
+            continue
+        element = parts[3]
+        if element == "H":
+            continue
+        try:
+            atoms.append((element.upper(), (float(parts[0]), float(parts[1]), float(parts[2]))))
+        except ValueError:
+            continue
+    return atoms
+
+
+def _receptor_source(directory: Path) -> Optional[Path]:
+    """The protonated receptor a run's interactions were computed against."""
+    folder = directory / "receptor"
+    for name in ("receptor_h_ordered.pdb", "receptor_clean.pdb", "receptor_h.pdb"):
+        if (folder / name).exists():
+            return folder / name
+    return None
+
+
+def _interaction_anchors(
+    directory: Path,
+    sdf: Path,
+    by_residue: dict[str, set[str]] | dict[str, list[str]],
+) -> list[dict[str, Any]]:
+    """The atom pair behind each detected interaction, with its distance.
+
+    One entry per residue and interaction type: the closest approach
+    between atoms that type of interaction could run between. This is what
+    lets the 3D view draw a measured dashed line instead of a decorative
+    one, and what lets the 2D map start its spoke on the ligand atom
+    involved rather than somewhere on the molecule's outline.
+    """
+    ligand_atoms = _ligand_heavy_atoms(sdf)
+    source = _receptor_source(directory)
+    if not ligand_atoms or source is None or not by_residue:
+        return []
+
+    try:
+        from ..pdbio import load_structure as _load
+
+        residues = {r.label: r for r in _load(source).polymer_residues(1)}
+    except Exception:
+        return []
+
+    anchors: list[dict[str, Any]] = []
+    for label in sorted(by_residue):
+        residue = residues.get(label)
+        if residue is None:
+            continue
+        heavy = [a for a in residue.atoms if not getattr(a, "is_hydrogen", False)]
+        if not heavy:
+            continue
+        for kind in sorted(by_residue[label]):
+            lig_ok, rec_ok = INTERACTION_ATOMS.get(kind, (set(), set()))
+
+            best = None
+            for index, (element, point) in enumerate(ligand_atoms):
+                if lig_ok and element not in lig_ok:
+                    continue
+                for atom in heavy:
+                    other = (atom.element or atom.name[:1]).strip().upper()
+                    if rec_ok and other not in rec_ok:
+                        continue
+                    d2 = (
+                        (point[0] - atom.x) ** 2
+                        + (point[1] - atom.y) ** 2
+                        + (point[2] - atom.z) ** 2
+                    )
+                    if best is None or d2 < best[0]:
+                        best = (d2, index, point, atom)
+
+            if best is None:
+                # No atom pair of the right elements: fall back to the
+                # closest heavy atoms of any kind rather than dropping the
+                # interaction, which would quietly lose a real contact.
+                for index, (_element, point) in enumerate(ligand_atoms):
+                    for atom in heavy:
+                        d2 = (
+                            (point[0] - atom.x) ** 2
+                            + (point[1] - atom.y) ** 2
+                            + (point[2] - atom.z) ** 2
+                        )
+                        if best is None or d2 < best[0]:
+                            best = (d2, index, point, atom)
+            if best is None:
+                continue
+
+            d2, index, point, atom = best
+            anchors.append(
+                {
+                    "residue": label,
+                    "kind": kind,
+                    "atom_index": index,
+                    "ligand": [round(c, 3) for c in point],
+                    "receptor": [round(atom.x, 3), round(atom.y, 3), round(atom.z, 3)],
+                    "receptor_atom": atom.name.strip(),
+                    "distance": round(d2 ** 0.5, 2),
+                }
+            )
+    return anchors
+
+
+def _residue_names(directory: Path) -> dict[str, str]:
+    """Map 'A:721' to 'THR' for every polymer residue of a run's receptor.
+
+    Interaction labels carry chain and number only, because that is the one
+    identity that survives a renumbering. A figure needs the name too: a
+    reader cannot tell a gatekeeper threonine from a hinge methionine by
+    number alone. Returns an empty map if the receptor cannot be read, and
+    the diagram then falls back to chain and number.
+    """
+    folder = directory / "receptor"
+    for name in (
+        "receptor_h_ordered.pdb",
+        "receptor_clean.pdb",
+        "receptor_h.pdb",
+    ):
+        candidate = folder / name
+        if not candidate.exists():
+            continue
+        try:
+            from ..pdbio import load_structure as _load
+
+            structure = _load(candidate)
+            return {
+                residue.label: residue.resname.strip()
+                for residue in structure.polymer_residues(1)
+            }
+        except Exception:
+            return {}
+    return {}
+
+
+def _residues_in_box(structure, grid, *, model: int = 1) -> list[str]:
+    """Polymer residues with any heavy atom inside the grid box.
+
+    Used for a hand-entered box, where there is no site candidate to take a
+    residue list from. Reporting the box's actual contents is what tells
+    the user whether the coordinates they typed landed on the pocket they
+    meant or on empty solvent.
+    """
+    cx, cy, cz = grid.center
+    hx, hy, hz = (side / 2.0 for side in grid.size)
+    labels: list[str] = []
+    for residue in structure.polymer_residues(model):
+        for atom in residue.atoms:
+            if atom.is_hydrogen:
+                continue
+            if (
+                abs(atom.x - cx) <= hx
+                and abs(atom.y - cy) <= hy
+                and abs(atom.z - cz) <= hz
+            ):
+                labels.append(f"{residue.chain}:{residue.resseq}")
+                break
+    return labels
+
+
 def _structure_source(payload: dict[str, Any], root: Path) -> str:
     """A PDB ID or an uploaded file path."""
     if payload.get("receptor_path"):
@@ -1048,9 +2037,24 @@ def _coerce(value: str) -> Any:
 
 
 def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
+    """The interaction SDF for one ligand's pose.
+
+    The two spellings of a ligand have to be reconciled here. The results
+    table and every caller that reads from it use the display name the
+    pipeline assigns -- "gefitinib [protomer 2/2]" -- while pose files use
+    a filesystem-safe form, "gefitinib_protomer2of2_out_pose1.sdf". A
+    literal match never succeeds for a protomer, and the display name
+    contains a slash, so using it in a glob asks for a file in a directory
+    that does not exist. Every diagram request for a protomer was
+    answering 404 as a result, which read as "this pose has no interaction
+    analysis" when the analysis was there all along.
+
+    Both sides are folded the same way `_residues_for_ligand` folds them.
+    """
     folder = directory / "interactions"
     if not folder.is_dir():
         return None
+
     candidates = [
         folder / f"{ligand}_out_pose{pose}.sdf",
         folder / f"{ligand}_pose{pose}.sdf",
@@ -1058,8 +2062,18 @@ def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
     for candidate in candidates:
         if candidate.exists():
             return candidate
-    for path in folder.glob(f"{ligand}*pose{pose}.sdf"):
-        return path
+
+    def fold(name: str) -> str:
+        folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    wanted = fold(ligand)
+    suffixes = (fold(f"_out_pose{pose}"), fold(f"_pose{pose}"))
+    for path in sorted(folder.glob("*.sdf")):
+        stem = fold(path.stem)
+        for suffix in suffixes:
+            if stem == wanted + suffix:
+                return path
     return None
 
 
@@ -1283,10 +2297,19 @@ def _parse_vina_conf(path: Path) -> Optional[dict[str, float]]:
 
 
 def default_workspace() -> Path:
-    """Where runs are stored when the user has not chosen somewhere."""
+    """Where runs are stored when the user has not chosen somewhere.
+
+    An explicit environment variable wins, then the folder the user picked
+    in the app on a previous occasion, then a folder in their home.
+    """
+    from . import settings as settings_mod
+
     override = os.environ.get("VINAKIT_WORKSPACE")
     if override:
         return Path(override)
+    chosen = settings_mod.stored_workspace()
+    if chosen is not None:
+        return chosen
     return Path.home() / "vinakit-runs"
 
 
@@ -1332,6 +2355,12 @@ def serve(
 ) -> None:
     """Run the API server."""
     import uvicorn
+
+    # Looking for an update is a preference, and the check reads it; this
+    # only sets it going. It is a thread so that an unreachable remote
+    # delays nothing, and it runs here rather than in `create_app` so that
+    # building the app in a test never touches the network.
+    _start_launch_check()
 
     uvicorn.run(
         create_app(workspace),

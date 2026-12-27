@@ -1,5 +1,5 @@
 import React from 'react'
-import { Empty, Note, Verdict, cx } from './ui.jsx'
+import { Button, Empty, Note, Verdict, cx } from './ui.jsx'
 
 /**
  * Every binding mode for one ligand, and how each compares to the crystal
@@ -10,7 +10,13 @@ import { Empty, Note, Verdict, cx } from './ui.jsx'
  * the search can reach the experimental pose, mode 1 asks whether the
  * scoring function ranks it first. A screen depends entirely on the second.
  */
-export default function PosePanel({ ligand, comparison, selectedModes, onToggleMode }) {
+export default function PosePanel({
+  ligand,
+  comparison,
+  selectedModes,
+  onToggleMode,
+  onSetModes,
+}) {
   if (!ligand) {
     return <Empty title="Select a compound" icon="◎">
       Pick a row in the results table to see its binding modes.
@@ -33,12 +39,28 @@ export default function PosePanel({ ligand, comparison, selectedModes, onToggleM
       )}
 
       <div>
-        <h3 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-ink-2">
-          Binding modes
-          <span className="ml-2 font-normal normal-case tracking-normal text-ink-2">
-            click to show or hide in the 3D view
-          </span>
-        </h3>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <h3 className="text-2xs font-semibold uppercase tracking-wider text-ink-2">
+            Binding modes
+            <span className="ml-2 font-normal normal-case tracking-normal text-ink-2">
+              click to show or hide
+            </span>
+          </h3>
+          {onSetModes && (
+            <div className="flex shrink-0 gap-1">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => onSetModes(modes.map((m) => m.mode))}
+              >
+                All {modes.length}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => onSetModes([1])}>
+                Best only
+              </Button>
+            </div>
+          )}
+        </div>
         <div className="overflow-hidden rounded-xl border border-line">
           <table className="w-full border-collapse text-xs">
             <thead className="bg-surface-1">

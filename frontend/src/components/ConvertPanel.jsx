@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
+import { reveal, saveText } from '../save.js'
 import { Button, Checkbox, Empty, Field, Note, Panel, Select, Spinner, Verdict } from './ui'
 
 // The scores and the contacts are written to separate files by the
@@ -10,9 +11,13 @@ function ContactsExport({ runId }) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
+  const [saved, setSaved] = useState('')
+  const [savedPath, setSavedPath] = useState('')
+
   async function download(layout) {
     setBusy(layout)
     setError('')
+    setSaved('')
     try {
       const response = await fetch(
         `/api/runs/${encodeURIComponent(runId)}/contacts?layout=${layout}`,
@@ -21,15 +26,15 @@ function ContactsExport({ runId }) {
         const body = await response.json().catch(() => ({}))
         throw new Error(body.detail || `export failed (${response.status})`)
       }
-      const blob = await response.blob()
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `${runId}_${layout === 'wide' ? 'contacts_by_ligand' : 'contacts'}.csv`
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      URL.revokeObjectURL(url)
+      const name = `${runId}_${layout === 'wide' ? 'contacts_by_ligand' : 'contacts'}.csv`
+      const result = await saveText(await response.text(), name, 'text/csv')
+      if (result.cancelled) {
+        setSaved('')
+        setSavedPath('')
+      } else {
+        setSaved(result.path ? `Saved to ${result.path}` : `Saved ${name}`)
+        setSavedPath(result.revealable ? result.path || '' : '')
+      }
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -44,14 +49,14 @@ function ContactsExport({ runId }) {
     >
       <div className="flex flex-wrap gap-2">
         <Button onClick={() => download('long')} disabled={Boolean(busy)}>
-          {busy === 'long' ? 'Preparing…' : 'One row per residue'}
+          {busy === 'long' ? 'Preparing…' : 'Save CSV · one row per residue'}
         </Button>
         <Button
           variant="ghost"
           onClick={() => download('wide')}
           disabled={Boolean(busy)}
         >
-          {busy === 'wide' ? 'Preparing…' : 'One row per ligand'}
+          {busy === 'wide' ? 'Preparing…' : 'Save CSV · one row per ligand'}
         </Button>
       </div>
       <p className="mt-2 text-2xs leading-relaxed text-ink-2">
@@ -66,6 +71,20 @@ function ContactsExport({ runId }) {
         They describe what the scoring function favoured. The caveat is
         repeated in the file's header so it survives a copy-paste.
       </Note>
+      {saved && (
+        <Note tone="good" className="mt-2">
+          <span className="break-all">{saved}</span>
+          {savedPath && (
+            <button
+              type="button"
+              onClick={() => reveal(savedPath)}
+              className="ml-2 whitespace-nowrap underline underline-offset-2"
+            >
+              Show in Finder
+            </button>
+          )}
+        </Note>
+      )}
       {error && (
         <p className="mt-2 text-2xs text-rose-600">{error}</p>
       )}
@@ -179,8 +198,11 @@ export default function ConvertPanel({ runId }) {
         <Panel
           title="Files"
           subtitle={`${chosen.size} of ${total} selected`}
-          className="min-h-0 flex-1"
-          bodyClass="p-2"
+          className="min-h-0"
+          // A scrollable body with a real height, not flex-1: in this column
+          // the flexible panel collapsed to a single row, so the file list
+          // was unreachable and "Convert" stayed stuck at zero files.
+          bodyClass="p-2 max-h-[30rem] min-h-[14rem] overflow-auto"
         >
           {GROUPS.map(([key, label, hint]) => {
             const group = files?.[key] || []
@@ -271,12 +293,34 @@ export default function ConvertPanel({ runId }) {
 
       <Panel
         title="Result"
-        subtitle={results ? results.out_dir : 'Converted files are written beside the source'}
+        subtitle={
+          results
+            ? results.out_dir ||
+              `Written into ${results.out_dirs?.length ?? 0} mol2/ folders, one beside each source`
+            : 'Each file is written into a mol2/ folder beside itself'
+        }
         className="min-h-0"
       >
         {error && (
           <Note tone="bad" className="mb-3">
             {error}
+          </Note>
+        )}
+
+        {results && (results.out_dirs?.length || results.out_dir) && (
+          <Note tone="good" className="mb-3">
+            <span className="break-all">
+              {results.out_dirs?.length === 1 || results.out_dir
+                ? `Written to ${results.out_dirs?.[0] || results.out_dir}`
+                : `Written to ${results.out_dirs.length} mol2 folders, one beside each source`}
+            </span>
+            <button
+              type="button"
+              onClick={() => reveal(results.out_dirs?.[0] || results.out_dir)}
+              className="ml-2 whitespace-nowrap underline underline-offset-2"
+            >
+              Show in Finder
+            </button>
           </Note>
         )}
 

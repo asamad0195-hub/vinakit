@@ -165,6 +165,7 @@ export function Spinner({ label }) {
 export function Note({ tone = 'info', children, className }) {
   const tones = {
     info: 'border-accent/30 bg-accent-wash text-ink-1',
+    good: 'border-good/40 bg-good-wash text-ink-1',
     warn: 'border-warn/40 bg-warn-wash text-ink-1',
     bad: 'border-bad/40 bg-bad-wash text-ink-1',
     plain: 'border-line bg-surface-2 text-ink-2',
@@ -190,6 +191,63 @@ export function Stat({ label, value, unit, tone }) {
       <div className={cx('tnum mt-0.5 text-lg font-semibold', tones[tone] || 'text-ink-1')}>
         {value}
         {unit && <span className="ml-1 text-xs font-normal text-ink-2">{unit}</span>}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A modal overlay with a way out.
+ *
+ * This exists because the app runs in a native window with no address bar
+ * and no back button. Anything that fills the screen must carry its own
+ * exit or the user is stuck: hence a visible Close, a click on the
+ * backdrop, and Escape. The listener is on the document rather than the
+ * panel so that Escape works without the panel having focus first.
+ */
+export function Lightbox({ title, subtitle, actions, onClose, children }) {
+  React.useEffect(() => {
+    function onKey(event) {
+      if (event.key === 'Escape') onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    // A modal that lets the page behind it scroll reads as a rendering bug.
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previous
+    }
+  }, [onClose])
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-6 backdrop-blur-sm"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className="flex max-h-full w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-line bg-surface-0 shadow-2xl"
+        onClick={(event) => event.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <header className="flex items-start justify-between gap-4 border-b border-line px-4 py-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-ink-1">{title}</p>
+            {subtitle && (
+              <p className="mt-0.5 truncate text-2xs text-ink-2">{subtitle}</p>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            {actions}
+            <Button size="sm" variant="ghost" onClick={onClose}>
+              Close ⎋
+            </Button>
+          </div>
+        </header>
+        <div className="min-h-0 flex-1 overflow-auto p-4">{children}</div>
       </div>
     </div>
   )

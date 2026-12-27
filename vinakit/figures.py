@@ -293,15 +293,28 @@ def _grid(ax, axis: str = "y") -> None:
 
 
 def _caption(ax, text: str) -> None:
-    """Print the caveat on the figure itself, so it travels with the file.
+    """Carry the caveat with the figure.
 
-    Placed with `supxlabel` rather than free-floating text: that way the
-    layout engine reserves room for it, instead of letting it land on top
-    of rotated tick labels.
+    On a standalone figure it is printed on the canvas itself, so that the
+    qualification travels with the file rather than living in a chat
+    message that will not be there when someone opens the SVG a year
+    later. It is placed with `supxlabel` rather than as free-floating text,
+    so the layout engine reserves room instead of letting it land on top of
+    rotated tick labels.
+
+    Inside a composite the same text is collected rather than drawn: four
+    panels each carrying their own paragraph is unreadable, and a figure in
+    a manuscript states its caveats in the caption beneath it. The caller
+    reads them off the SubFigure and assembles one caption.
     """
     import textwrap
 
     figure = ax.figure
+    if not hasattr(figure, "get_size_inches"):
+        # A SubFigure: one panel of a composite.
+        figure._vinakit_caption = text  # noqa: SLF001 - our own attribute
+        return
+
     # Roughly 16 characters per inch at this size; wrap to the figure width.
     columns = max(40, int(figure.get_size_inches()[0] * 16))
     figure.supxlabel(
@@ -315,14 +328,73 @@ def _caption(ax, text: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _fig_affinity_distribution(data: RunData, plt):
+def _reserve(fig, rect: tuple[float, float, float, float]) -> None:
+    """Lay the panel out, leaving the named margins free.
+
+    A SubFigure has no `tight_layout`: inside a composite the parent figure
+    owns the layout, and the panel asks for its margins instead. Calling
+    this rather than `tight_layout` directly is what lets one builder serve
+    both cases.
+    """
+    if hasattr(fig, "tight_layout"):
+        fig.tight_layout(rect=rect)
+        _own_layout(fig)
+        return
+    # A SubFigure inside a composite: nothing to do. The parent figure is
+    # laid out with matplotlib's constrained engine, which measures tick
+    # labels, titles and a subfigure suptitle across all panels at once and
+    # refuses manual margins anyway. Forcing margins here is what let one
+    # panel's long y labels run out of its cell and across its neighbour.
+
+
+#: How each interaction type is named in a figure. The analysis backends
+#: emit terse keys ("vdwcontact", "hbond_acceptor"); a figure legend in a
+#: paper spells them the way the field does.
+INTERACTION_LABELS = {
+    "hbond": "Hydrogen bond",
+    "hbond_donor": "H-bond (ligand donor)",
+    "hbond_acceptor": "H-bond (ligand acceptor)",
+    "hydrophobic": "Hydrophobic",
+    "pistacking": "\u03c0-stacking",
+    "pication": "\u03c0-cation",
+    "cationic": "Ionic (ligand cation)",
+    "anionic": "Ionic (ligand anion)",
+    "saltbridge": "Salt bridge",
+    "salt_bridge": "Salt bridge",
+    "halogenbond": "Halogen bond",
+    "waterbridge": "Water bridge",
+    "metal": "Metal coordination",
+    "vdwcontact": "van der Waals",
+    "vdw": "van der Waals",
+}
+
+
+def _interaction_label(kind: str) -> str:
+    key = str(kind).strip().lower().replace(" ", "_")
+    return INTERACTION_LABELS.get(key, str(kind).replace("_", " "))
+
+
+def _canvas(plt, host, figsize, nrows: int = 1, ncols: int = 1, **kwargs):
+    """A figure and its axes, standalone or as one panel of a composite.
+
+    Builders are written once and used twice: alone, where they own a
+    figure sized for a single plot, and inside a multi-panel figure, where
+    the panel's geometry is set by the composite and the builder must draw
+    into what it is handed. ``host`` is a SubFigure in the second case.
+    """
+    if host is None:
+        return plt.subplots(nrows, ncols, figsize=figsize, **kwargs)
+    return host, host.subplots(nrows, ncols, **kwargs)
+
+
+def _fig_affinity_distribution(data: RunData, plt, host=None):
     rows = data.ok_rows
     if len(rows) < 2:
         raise FigureError("needs at least two docked ligands")
     scores = [_number(r["affinity_kcal_mol"]) for r in rows]
     scores = [s for s in scores if s is not None]
 
-    fig, ax = plt.subplots(figsize=(4.2, 2.8))
+    fig, ax = _canvas(plt, host, (4.2, 2.8))
     bins = max(6, min(24, int(math.sqrt(len(scores)) * 2)))
     ax.hist(scores, bins=bins, color=SERIES[0], edgecolor=SURFACE, linewidth=0.6)
     best = min(scores)
@@ -346,46 +418,7 @@ def _fig_affinity_distribution(data: RunData, plt):
     return fig, "Distribution of Vina scores across the screened library."
 
 
-def _fig_top_ranked(data: RunData, plt, top: int = 15):
-    rows = data.ok_rows
-    if not rows:
-        raise FigureError("no docked ligands")
-    rows = sorted(rows, key=lambda r: _number(r["affinity_kcal_mol"]) or 0.0)
-    rows = rows[:top]
-    names = [_short(r.get("ligand") or r.get("compound") or "?") for r in rows]
-    scores = [_number(r["affinity_kcal_mol"]) or 0.0 for r in rows]
-
-    height = max(2.2, 0.26 * len(rows) + 0.9)
-    fig, ax = plt.subplots(figsize=(4.6, height))
-    positions = range(len(rows))
-    ax.barh(
-        list(positions), scores,
-        color=SERIES[0], height=0.62, zorder=2,
-    )
-    ax.set_yticks(list(positions))
-    ax.set_yticklabels(names)
-    ax.invert_yaxis()
-    ax.set_xlabel("Vina affinity (kcal mol$^{-1}$)")
-    ax.set_title(f"Top {len(rows)} by score", loc="left")
-    # Direct value labels: the bars run negative, so place them inside.
-    for y, score in zip(positions, scores):
-        ax.annotate(
-            f"{score:.2f}",
-            xy=(score, y), xytext=(4, 0), textcoords="offset points",
-            va="center", fontsize=7, color=TEXT_PRIMARY,
-        )
-    ax.margins(x=0.14)
-    _grid(ax, axis="x")
-    _caption(
-        ax,
-        "Rank order from the scoring function alone. On this toolkit's own "
-        "EGFR benchmark that order showed no early enrichment, so treat it "
-        "as a shortlist to inspect, not a priority list.",
-    )
-    return fig, "Highest-scoring compounds in the run."
-
-
-def _fig_affinity_vs_size(data: RunData, plt):
+def _fig_affinity_vs_size(data: RunData, plt, host=None):
     rows = data.ok_rows
     pairs = [
         (_number(r.get("heavy_atoms")), _number(r.get("affinity_kcal_mol")))
@@ -397,7 +430,7 @@ def _fig_affinity_vs_size(data: RunData, plt):
     xs = [p[0] for p in pairs]
     ys = [p[1] for p in pairs]
 
-    fig, ax = plt.subplots(figsize=(4.2, 3.0))
+    fig, ax = _canvas(plt, host, (4.2, 3.0))
     ax.scatter(
         xs, ys, s=26, color=SERIES[0], alpha=0.85,
         edgecolor=SURFACE, linewidth=0.8, zorder=3,
@@ -425,7 +458,7 @@ def _fig_affinity_vs_size(data: RunData, plt):
     return fig, "Vina score plotted against heavy-atom count, with least-squares fit."
 
 
-def _fig_ligand_efficiency(data: RunData, plt):
+def _fig_ligand_efficiency(data: RunData, plt, host=None):
     rows = data.ok_rows
     points = []
     for row in rows:
@@ -437,7 +470,7 @@ def _fig_ligand_efficiency(data: RunData, plt):
     if len(points) < 3:
         raise FigureError("needs at least three ligands with efficiency values")
 
-    fig, ax = plt.subplots(figsize=(4.2, 3.0))
+    fig, ax = _canvas(plt, host, (4.2, 3.0))
     ax.scatter(
         [p[0] for p in points], [p[1] for p in points],
         s=26, color=SERIES[0], alpha=0.85,
@@ -465,7 +498,7 @@ def _fig_ligand_efficiency(data: RunData, plt):
     return fig, "Ligand efficiency against raw docking score."
 
 
-def _fig_interaction_heatmap(data: RunData, plt):
+def _fig_interaction_heatmap(data: RunData, plt, host=None):
     if not data.matrix:
         raise FigureError("this run has no interaction matrix")
     ligands, residues, values = data.matrix
@@ -480,7 +513,7 @@ def _fig_interaction_heatmap(data: RunData, plt):
 
     width = max(3.4, 0.30 * len(residues) + 2.2)
     height = max(2.0, 0.34 * len(ligands) + 1.5)
-    fig, ax = plt.subplots(figsize=(width, height))
+    fig, ax = _canvas(plt, host, (width, height))
     image = ax.imshow(array, cmap=cmap, aspect="auto", vmin=0)
 
     ax.set_xticks(range(len(residues)))
@@ -528,32 +561,7 @@ def _fig_interaction_heatmap(data: RunData, plt):
     return fig, "Per-residue interaction counts for each ligand."
 
 
-def _fig_residue_frequency(data: RunData, plt):
-    if not data.residue_frequency:
-        raise FigureError("this run has no residue-frequency table")
-    items = sorted(data.residue_frequency, key=lambda p: -p[1])[:24]
-    labels = [p[0] for p in items]
-    counts = [p[1] for p in items]
-
-    width = max(3.4, 0.26 * len(items) + 1.4)
-    fig, ax = plt.subplots(figsize=(width, 2.7))
-    ax.bar(range(len(items)), counts, color=SERIES[0], width=0.66, zorder=2)
-    ax.set_xticks(range(len(items)))
-    ax.set_xticklabels(labels, rotation=90)
-    ax.set_ylabel("Ligands engaging")
-    ax.set_title("Most frequently contacted residues", loc="left")
-    from matplotlib.ticker import MaxNLocator
-    ax.yaxis.set_major_locator(MaxNLocator(integer=True))
-    _grid(ax)
-    _caption(
-        ax,
-        "How many ligands touched each residue. A residue contacted by "
-        "nearly everything is usually describing the box, not selectivity.",
-    )
-    return fig, "Residues ranked by how many ligands contact them."
-
-
-def _fig_interaction_types(data: RunData, plt):
+def _fig_interaction_types(data: RunData, plt, host=None):
     if not data.types_matrix:
         raise FigureError("this run has no interaction-type matrix")
     ligands, _residues, values = data.types_matrix
@@ -587,14 +595,14 @@ def _fig_interaction_types(data: RunData, plt):
         kinds = kept + ["other"]
 
     height = max(2.1, 0.32 * len(ligands) + 1.3)
-    fig, ax = plt.subplots(figsize=(5.0, height))
+    fig, ax = _canvas(plt, host, (5.0, height))
     positions = list(range(len(ligands)))
     left = [0.0] * len(ligands)
     for slot, kind in enumerate(kinds):
         widths = [counts[i].get(kind, 0) for i in positions]
         ax.barh(
             positions, widths, left=left,
-            color=SERIES[slot], height=0.6, label=kind.replace("_", " "),
+            color=SERIES[slot], height=0.6, label=_interaction_label(kind),
             zorder=2, edgecolor=SURFACE, linewidth=1.2,
         )
         left = [l + w for l, w in zip(left, widths)]
@@ -607,24 +615,31 @@ def _fig_interaction_types(data: RunData, plt):
         ncol=min(4, len(kinds)), handlelength=0.9, columnspacing=1.2,
     )
     _grid(ax, axis="x")
-    # Title above the legend rather than beside it, and the space for both
-    # reserved here -- an axes-anchored legend is invisible to tight_layout.
-    fig.suptitle(
-        "Interaction composition",
-        x=0.005, ha="left", y=0.995, fontsize=9.5, color=TEXT_PRIMARY,
-    )
+    # Standalone, the title sits above the legend with the space for both
+    # reserved here, because an axes-anchored legend is invisible to
+    # tight_layout. In a panel there is no room for that stack and the
+    # panel letter already occupies the top-left corner, so the title goes
+    # on the axes where the constrained layout engine can see it and keep
+    # it clear of the legend.
+    if hasattr(fig, "suptitle") and hasattr(fig, "tight_layout"):
+        fig.suptitle(
+            "Interaction composition",
+            x=0.005, ha="left", y=0.995, fontsize=9.5, color=TEXT_PRIMARY,
+        )
+    else:
+        ax.set_title("Interaction composition", loc="left", pad=22)
     _caption(
         ax,
         "Van der Waals contacts dominate by count in almost every run; the "
         "directional terms (hydrogen bonds, \u03c0-stacking) are the "
         "discriminating ones.",
     )
-    fig.tight_layout(rect=(0, 0, 1, 0.88))
+    _reserve(fig, (0, 0, 1, 0.88))
     _own_layout(fig)
     return fig, "Interaction types contributing to each ligand's contacts."
 
 
-def _fig_pose_spread(data: RunData, plt):
+def _fig_pose_spread(data: RunData, plt, host=None):
     rows = data.ok_rows
     if not rows:
         raise FigureError("no docked ligands")
@@ -645,7 +660,7 @@ def _fig_pose_spread(data: RunData, plt):
         raise FigureError("this run recorded no per-mode scores")
 
     height = max(2.2, 0.30 * len(series) + 1.0)
-    fig, ax = plt.subplots(figsize=(4.6, height))
+    fig, ax = _canvas(plt, host, (4.6, height))
     for position, (name, modes) in enumerate(series):
         ax.plot(
             [min(modes), max(modes)], [position, position],
@@ -665,9 +680,12 @@ def _fig_pose_spread(data: RunData, plt):
     ax.invert_yaxis()
     ax.set_xlabel("Vina affinity (kcal mol$^{-1}$)")
     ax.set_title("Score spread across binding modes", loc="left")
+    # The key to the orange marker goes inside the axes, bottom right. It
+    # used to sit above the axes at the right edge, where in a narrow
+    # composite panel it landed on top of the title.
     ax.annotate(
-        "orange = best mode", xy=(0.98, 1.02), xycoords="axes fraction",
-        ha="right", fontsize=7, color=TEXT_SECONDARY,
+        "orange = best mode", xy=(0.99, 0.02), xycoords="axes fraction",
+        ha="right", va="bottom", fontsize=7, color=TEXT_SECONDARY,
     )
     _grid(ax, axis="x")
     _caption(
@@ -679,7 +697,7 @@ def _fig_pose_spread(data: RunData, plt):
     return fig, "Per-mode scores for the best-ranked compounds."
 
 
-def _fig_property_space(data: RunData, plt):
+def _fig_property_space(data: RunData, plt, host=None):
     rows = data.ok_rows
     if len(rows) < 3:
         raise FigureError("needs at least three docked ligands")
@@ -699,9 +717,12 @@ def _fig_property_space(data: RunData, plt):
 
     columns = min(2, len(available))
     figure_rows = math.ceil(len(available) / columns)
-    fig, axes = plt.subplots(
-        figure_rows, columns,
-        figsize=(2.45 * columns + 0.6, 2.1 * figure_rows + 0.4),
+    fig, axes = _canvas(
+        plt,
+        host,
+        (2.45 * columns + 0.6, 2.1 * figure_rows + 0.4),
+        nrows=figure_rows,
+        ncols=columns,
         squeeze=False,
     )
 
@@ -731,7 +752,7 @@ def _fig_property_space(data: RunData, plt):
     )
     # Reserve the bottom strip too: the caption sits below the lower row's
     # own x-labels, not on them.
-    fig.tight_layout(rect=(0, 0.07, 1, 0.96))
+    _reserve(fig, (0, 0.07, 1, 0.96))
     _own_layout(fig)
     _caption(
         fig.axes[0],
@@ -753,6 +774,13 @@ class FigureSpec:
     description: str
     builder: Callable
     needs: str
+    #: Does this figure need the width of a full column?
+    #:
+    #: Figures whose y axis carries ligand names, and the residue heatmap,
+    #: lose their labels when squeezed into a third of a page. Marking them
+    #: lets a composite choose a grid they survive rather than packing
+    #: panels until something becomes unreadable.
+    wide: bool = False
 
 
 CATALOGUE: list[FigureSpec] = [
@@ -761,13 +789,6 @@ CATALOGUE: list[FigureSpec] = [
         "Score distribution",
         "Histogram of Vina scores across the library, with the best marked.",
         _fig_affinity_distribution,
-        "results.csv",
-    ),
-    FigureSpec(
-        "top_ranked",
-        "Top-ranked compounds",
-        "Horizontal bars of the best scores, with values labelled.",
-        _fig_top_ranked,
         "results.csv",
     ),
     FigureSpec(
@@ -793,6 +814,7 @@ CATALOGUE: list[FigureSpec] = [
         "with itself.",
         _fig_pose_spread,
         "results.csv",
+        wide=True,
     ),
     FigureSpec(
         "property_space",
@@ -801,6 +823,7 @@ CATALOGUE: list[FigureSpec] = [
         "y-axis.",
         _fig_property_space,
         "results.csv",
+        wide=True,
     ),
     FigureSpec(
         "interaction_heatmap",
@@ -809,13 +832,7 @@ CATALOGUE: list[FigureSpec] = [
         "detected.",
         _fig_interaction_heatmap,
         "interaction_matrix.csv",
-    ),
-    FigureSpec(
-        "residue_frequency",
-        "Contacted residues",
-        "Residues ranked by how many ligands engage them.",
-        _fig_residue_frequency,
-        "interaction_matrix_residue_frequency.csv",
+        wide=True,
     ),
     FigureSpec(
         "interaction_types",
@@ -823,6 +840,7 @@ CATALOGUE: list[FigureSpec] = [
         "Stacked contacts per ligand, split by interaction type.",
         _fig_interaction_types,
         "interaction_matrix_types.csv",
+        wide=True,
     ),
 ]
 
@@ -944,3 +962,238 @@ def render(
     drawn = sum(1 for r in results if r["ok"])
     log.info("rendered %d/%d figures into %s", drawn, len(results), out_dir)
     return results
+
+
+# ---------------------------------------------------------------------------
+# Multi-panel figures
+# ---------------------------------------------------------------------------
+
+#: Printed widths, in millimetres. These are the column measures most
+#: journals specify; drawing at the width a figure will be printed is what
+#: keeps type sizes and line weights honest, because nothing is rescaled
+#: afterwards.
+COLUMN_WIDTHS_MM = {
+    "single": 89.0,
+    "intermediate": 120.0,
+    "double": 183.0,
+}
+
+#: The tallest a figure may be and still fit on a page with its caption.
+MAX_HEIGHT_MM = 247.0
+
+#: Panel letters, as most style guides want them: bold, lower case.
+PANEL_LETTERS = "abcdefghijklmnop"
+
+MM_PER_INCH = 25.4
+
+
+#: More panels than this in one figure and each becomes too small to read
+#: at the printed size, whatever the grid.
+COMFORTABLE_PANELS = 6
+
+
+def _panel_grid(count: int, wide: int = 0) -> tuple[int, int]:
+    """Rows and columns for a panel count.
+
+    Three columns across a 183 mm figure gives each panel about 60 mm,
+    which is fine for a histogram and far too narrow for a plot whose y
+    axis spells out ligand names. If any chosen panel is one of those, the
+    grid stays at two columns and grows downwards instead.
+    """
+    if count <= 1:
+        return 1, 1
+    columns = 2 if wide else 3
+    if count == 2:
+        return 1, 2
+    columns = min(columns, count)
+    rows = math.ceil(count / columns)
+    return rows, columns
+
+
+def render_composite(
+    run_dir: Path | str,
+    keys: list[str],
+    *,
+    out_dir: Optional[Path | str] = None,
+    fmt: str = "pdf",
+    dpi: int = 300,
+    width: str = "double",
+    transparent: bool = False,
+    name: str = "figure",
+    images: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Assemble several panels into one lettered figure at a printed width.
+
+    A paper does not carry nine separate plots; it carries one figure with
+    panels a, b, c that a caption can refer to. Each panel is drawn by the
+    same builder that draws it alone, into a SubFigure whose geometry the
+    composite owns, so a panel is never a screenshot of another figure.
+
+    ``images`` carries panels the browser rendered -- the 3D pocket view,
+    which no server-side plotting library can produce -- as PNG bytes to be
+    placed alongside the plotted ones.
+    """
+    fmt = fmt.lower().strip()
+    if fmt not in FORMATS:
+        raise FigureError(f"unknown format {fmt!r}; choose from {', '.join(FORMATS)}")
+    if width not in COLUMN_WIDTHS_MM:
+        raise FigureError(
+            f"unknown width {width!r}; choose from {', '.join(COLUMN_WIDTHS_MM)}"
+        )
+    unknown = [k for k in keys if k not in BY_KEY]
+    if unknown:
+        raise FigureError(f"unknown figure(s): {', '.join(unknown)}")
+
+    images = list(images or [])
+    panels: list[tuple[str, Any]] = [("figure", k) for k in keys]
+    panels += [("image", img) for img in images]
+    if not panels:
+        raise FigureError("choose at least one panel")
+    if len(panels) > len(PANEL_LETTERS):
+        raise FigureError(f"at most {len(PANEL_LETTERS)} panels")
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    data = load_run(run_dir)
+    out_dir = Path(out_dir).expanduser() if out_dir else data.directory / "figures"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    wide_count = sum(1 for kind, p in panels if kind == "figure" and BY_KEY[p].wide)
+    rows, columns = _panel_grid(len(panels), wide_count)
+    width_in = COLUMN_WIDTHS_MM[width] / MM_PER_INCH
+    # Panels are drawn a little taller than wide, which suits a plot with an
+    # x label and a title. The figure is then capped at the page height
+    # rather than being allowed to run past it.
+    height_in = min(width_in / columns * 0.82 * rows, MAX_HEIGHT_MM / MM_PER_INCH)
+
+    notes: list[str] = []
+    if len(panels) > COMFORTABLE_PANELS:
+        notes.append(
+            f"{len(panels)} panels in one figure: at {COLUMN_WIDTHS_MM[width]:.0f} mm "
+            f"each panel is about {COLUMN_WIDTHS_MM[width] / columns:.0f} mm across. "
+            f"Past {COMFORTABLE_PANELS} panels, consider splitting this into two figures."
+        )
+    captions: list[str] = []
+
+    with plt.rc_context(_style()):
+        # Constrained layout, not tight: it is the one that understands
+        # subfigures, and it keeps each panel's tick labels inside that
+        # panel's own cell instead of letting them overrun its neighbour.
+        fig = plt.figure(figsize=(width_in, height_in), layout="constrained")
+        subfigures = fig.subfigures(rows, columns, squeeze=False)
+
+        index = 0
+        for row in range(rows):
+            for column in range(columns):
+                subfig = subfigures[row][column]
+                if index >= len(panels):
+                    subfig.set_visible(False)
+                    continue
+                kind, payload = panels[index]
+                letter = PANEL_LETTERS[index]
+                try:
+                    if kind == "figure":
+                        spec = BY_KEY[payload]
+                        _, caption = spec.builder(data, plt, host=subfig)
+                        caveat = getattr(subfig, "_vinakit_caption", "")
+                        captions.append(
+                            f"({letter}) {caption}" + (f" {caveat}" if caveat else "")
+                        )
+                    else:
+                        _place_image(subfig, payload)
+                        captions.append(
+                            f"({letter}) {payload.get('caption') or payload.get('title') or 'Rendered view.'}"
+                        )
+                except FigureError as exc:
+                    notes.append(f"panel {letter} skipped: {exc}")
+                    subfig.set_visible(False)
+                    index += 1
+                    continue
+                except Exception as exc:
+                    log.exception("composite panel %s failed", payload)
+                    notes.append(f"panel {letter} skipped: {type(exc).__name__}: {exc}")
+                    subfig.set_visible(False)
+                    index += 1
+                    continue
+
+                # The letter is placed on the SubFigure, not on the axes, so
+                # that it sits at the panel's corner regardless of how much
+                # room the tick labels took.
+                subfig.text(
+                    0.005,
+                    0.985,
+                    letter,
+                    fontsize=9,
+                    fontweight="bold",
+                    va="top",
+                    ha="left",
+                    color=TEXT_PRIMARY,
+                )
+                index += 1
+
+        target = out_dir / f"{name}.{fmt}"
+        fig.savefig(
+            target,
+            dpi=dpi,
+            format=fmt,
+            transparent=transparent,
+            facecolor="none" if transparent else SURFACE,
+        )
+        plt.close(fig)
+
+    return {
+        "ok": True,
+        "path": str(target),
+        "format": fmt,
+        "bytes": target.stat().st_size,
+        "width_mm": COLUMN_WIDTHS_MM[width],
+        "height_mm": round(height_in * MM_PER_INCH, 1),
+        "dpi": dpi,
+        "vector": fmt in VECTOR_FORMATS,
+        "panels": [
+            {"letter": PANEL_LETTERS[i], "key": p[1] if p[0] == "figure" else (p[1].get("title") or "view")}
+            for i, p in enumerate(panels)
+        ],
+        "caption": "  ".join(captions),
+        "notes": notes,
+    }
+
+
+def _place_image(subfig, payload: dict[str, Any]) -> None:
+    """Draw a browser-rendered PNG as one panel.
+
+    The 3D pocket view is produced by the viewer in the window, because
+    nothing on the Python side renders a protein. It arrives as base64 PNG
+    and is placed with its aspect ratio kept and its axes removed, so it
+    reads as a panel rather than as a plot of an image.
+    """
+    import base64
+    import io
+
+    raw = payload.get("data") or ""
+    if "," in raw[:64]:  # a data: URL rather than bare base64
+        raw = raw.split(",", 1)[1]
+    try:
+        buffer = io.BytesIO(base64.b64decode(raw, validate=True))
+    except Exception as error:
+        raise FigureError(f"the rendered view was not valid base64: {error}") from error
+
+    import matplotlib.image as mpimg
+
+    try:
+        array = mpimg.imread(buffer, format="png")
+    except Exception as error:
+        raise FigureError(f"the rendered view was not a readable PNG: {error}") from error
+
+    ax = subfig.subplots()
+    ax.imshow(array, interpolation="antialiased")
+    ax.set_axis_off()
+    title = payload.get("title")
+    if title:
+        # Centred, not left-aligned: an image panel has no y-axis labels,
+        # so its axes start at the panel's left edge and a left-aligned
+        # title lands under the panel letter.
+        ax.set_title(title, loc="center", fontsize=8)

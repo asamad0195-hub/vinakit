@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import { Button, Checkbox, Empty, Field, Note, Panel, Select, Spinner, cx } from './ui'
+import { Button, Checkbox, Empty, Field, Lightbox, Note, Panel, Select, Spinner, cx } from './ui'
+import { reveal, saveServerFile } from '../save.js'
+import { bestPoseScene } from '../pocketScene.js'
+import { DEFAULT_STYLE, renderToPng } from '../viewerScene.js'
 
 // Figures are rendered by Matplotlib on the Python side rather than drawn in
 // the browser, because what a journal asks for is a vector file at a stated
@@ -18,6 +21,15 @@ const DPI_CHOICES = [
   [150, '150 - screen'],
   [300, '300 - journal minimum'],
   [600, '600 - line art'],
+]
+
+// Printed column widths. Drawing a figure at the width it will appear
+// means nothing is rescaled afterwards, which is what keeps type sizes and
+// line weights to the spec rather than near it.
+const WIDTH_CHOICES = [
+  ['single', 'Single column — 89 mm'],
+  ['intermediate', 'Intermediate — 120 mm'],
+  ['double', 'Double column — 183 mm'],
 ]
 
 // The run already knows every value a methods section needs -- which Vina
@@ -158,6 +170,11 @@ export default function AnalysisPage({ runId }) {
   const [transparent, setTransparent] = useState(false)
   const [rendering, setRendering] = useState(false)
   const [results, setResults] = useState(null)
+  const [composite, setComposite] = useState(null)
+  const [mode, setMode] = useState('separate')
+  const [width, setWidth] = useState('double')
+  const [pocket, setPocket] = useState(true)
+  const [scene, setScene] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -178,6 +195,14 @@ export default function AnalysisPage({ runId }) {
         setChosen(new Set(data.figures.filter((f) => f.available).map((f) => f.key)))
       })
       .catch((exc) => !cancelled && setError(exc.message))
+
+    // The pocket panel is drawn in the browser, so the scene it needs is
+    // assembled up front rather than at assemble time, where a failure
+    // would look like the figure having failed.
+    bestPoseScene(runId)
+      .then((data) => !cancelled && setScene(data))
+      .catch(() => !cancelled && setScene(null))
+
     return () => {
       cancelled = true
     }
@@ -202,6 +227,8 @@ export default function AnalysisPage({ runId }) {
   }, [])
 
   const isVector = (catalogue?.vector_formats || ['svg', 'pdf', 'eps']).includes(format)
+  const canRenderPocket = Boolean(scene?.receptorPath && scene?.poses?.length)
+  const panelCount = chosen.size + (mode === 'composite' && pocket && canRenderPocket ? 1 : 0)
 
   async function render() {
     setRendering(true)
@@ -209,8 +236,41 @@ export default function AnalysisPage({ runId }) {
     try {
       const payload = { keys: [...chosen], format, transparent }
       if (!isVector) payload.dpi = dpi
-      const data = await api.renderFigures(runId, payload)
-      setResults(data.results)
+      if (mode === 'composite') {
+        const images = []
+        if (pocket && canRenderPocket) {
+          // Rendered here because nothing on the Python side draws a
+          // protein. Drawn on white at the panel's printed size, so it
+          // sits beside the plotted panels rather than looking pasted in.
+          const dataUrl = await renderToPng(
+            scene,
+            { ...DEFAULT_STYLE, background: 'paper', labelResidues: true },
+            { widthPx: 1600, heightPx: 1300, zoom: 1.9 },
+          )
+          images.push({
+            data: dataUrl,
+            title: `${scene.label}${
+              Number.isFinite(scene.affinity) ? ` · ${scene.affinity.toFixed(2)} kcal mol⁻¹` : ''
+            }`,
+            caption:
+              `Top-scoring pose of ${scene.label} in the search box, with ` +
+              'the contacted residues drawn as sticks. A docked pose, not ' +
+              'an experimental one.',
+          })
+        }
+        const data = await api.renderComposite(runId, {
+          ...payload,
+          width,
+          images,
+          name: `${runId}-figure`,
+        })
+        setComposite(data)
+        setResults(null)
+      } else {
+        const data = await api.renderFigures(runId, payload)
+        setResults(data.results)
+        setComposite(null)
+      }
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -310,6 +370,45 @@ export default function AnalysisPage({ runId }) {
               </Field>
             )}
 
+            <Field
+              label="Assembly"
+              hint="A manuscript carries one figure with panels a, b, c that the caption refers to — not a folder of separate plots."
+            >
+              <Select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option value="separate">Separate files, one per figure</option>
+                <option value="composite">One multi-panel figure</option>
+              </Select>
+            </Field>
+
+            {mode === 'composite' && (
+              <Checkbox
+                label="Include the pocket view"
+                hint={
+                  canRenderPocket
+                    ? `The top pose of ${scene.label} in the search box, rendered here and placed as a panel.`
+                    : 'This run has no pose that can be drawn.'
+                }
+                checked={pocket && canRenderPocket}
+                disabled={!canRenderPocket}
+                onChange={setPocket}
+              />
+            )}
+
+            {mode === 'composite' && (
+              <Field
+                label="Printed width"
+                hint="Drawn at final size, so nothing is rescaled and the type stays at the size it was set."
+              >
+                <Select value={width} onChange={(e) => setWidth(e.target.value)}>
+                  {WIDTH_CHOICES.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+
             <Checkbox
               label="Transparent background"
               hint="For a figure that will sit on a coloured slide."
@@ -321,12 +420,14 @@ export default function AnalysisPage({ runId }) {
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={rendering || chosen.size === 0}
+              disabled={rendering || panelCount === 0}
               onClick={render}
             >
               {rendering
                 ? 'Rendering…'
-                : `Render ${chosen.size} figure${chosen.size === 1 ? '' : 's'}`}
+                : mode === 'composite'
+                  ? `Assemble ${panelCount} panel${panelCount === 1 ? '' : 's'}`
+                  : `Render ${chosen.size} figure${chosen.size === 1 ? '' : 's'}`}
             </Button>
           </div>
         </Panel>
@@ -336,9 +437,11 @@ export default function AnalysisPage({ runId }) {
       <Panel
         title="Rendered figures"
         subtitle={
-          results
-            ? `${results.filter((r) => r.ok).length} drawn into the run's figures/ folder`
-            : 'Choose figures on the left, then render'
+          composite
+            ? `${composite.panels.length} panels, ${composite.width_mm} × ${composite.height_mm} mm`
+            : results
+              ? `${results.filter((r) => r.ok).length} drawn into the run's figures/ folder`
+              : 'Choose figures on the left, then render'
         }
         className="min-h-0"
       >
@@ -348,12 +451,14 @@ export default function AnalysisPage({ runId }) {
           </Note>
         )}
 
-        {!results && !error && (
+        {!results && !composite && !error && (
           <Empty title="Nothing rendered yet" icon="▧">
             Every figure is drawn from this run's own tables and carries its
             caveat printed on it, so the caution travels with the file.
           </Empty>
         )}
+
+        {composite && <CompositeCard result={composite} />}
 
         {results && (
           <div className="space-y-4">
@@ -368,6 +473,9 @@ export default function AnalysisPage({ runId }) {
 }
 
 function FigureCard({ result }) {
+  const [saved, setSaved] = useState('')
+  const [zoomed, setZoomed] = useState(false)
+
   if (!result.ok) {
     return (
       <div className="rounded-xl border border-line bg-surface-2 p-3">
@@ -379,36 +487,67 @@ function FigureCard({ result }) {
 
   const url = api.figureUrl(result.path)
   const previewable = ['svg', 'png'].includes(result.format)
+  const filename = `${result.key}.${result.format}`
+
+  // Never an <a download>: in the native window that navigates away from
+  // the app and there is no way back. The file is already on disk, so
+  // saving is a copy the server performs behind a native dialog.
+  async function save() {
+    try {
+      const outcome = await saveServerFile(result.path, filename)
+      setSaved(outcome.cancelled ? '' : outcome.path || filename)
+    } catch (exc) {
+      setSaved('')
+      console.error(exc)
+    }
+  }
+
+  const meta = `${result.format.toUpperCase()}${
+    result.vector ? ' · vector' : ` · ${result.dpi} dpi`
+  } · ${(result.bytes / 1024).toFixed(0)} kB`
 
   return (
     <figure className="overflow-hidden rounded-xl border border-line bg-surface-1">
       <figcaption className="flex items-start justify-between gap-3 border-b border-line px-3 py-2">
         <div className="min-w-0">
           <p className="text-xs font-semibold text-ink-1">{result.title}</p>
-          <p className="mt-0.5 text-2xs text-ink-2">
-            {result.format.toUpperCase()}
-            {result.vector ? ' · vector' : ` · ${result.dpi} dpi`}
-            {' · '}
-            {(result.bytes / 1024).toFixed(0)} kB
-          </p>
+          <p className="mt-0.5 text-2xs text-ink-2">{meta}</p>
+          {saved && (
+            <p className="mt-0.5 truncate text-2xs text-good">Saved to {saved}</p>
+          )}
         </div>
-        <a href={url} download>
-          <Button size="sm">Download</Button>
-        </a>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {previewable && (
+            <Button size="sm" variant="ghost" onClick={() => setZoomed(true)}>
+              Enlarge
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => reveal(result.path)}>
+            Show file
+          </Button>
+          <Button size="sm" onClick={save}>
+            Save as…
+          </Button>
+        </div>
       </figcaption>
 
       {previewable ? (
-        <div className="figure-surface p-2">
+        <button
+          type="button"
+          onClick={() => setZoomed(true)}
+          className="figure-surface block w-full cursor-zoom-in p-2"
+          title="Click to enlarge"
+        >
           <img
             src={url}
             alt={result.caption || result.title}
             className="mx-auto block max-h-[26rem] w-auto max-w-full"
           />
-        </div>
+        </button>
       ) : (
         <div className="px-3 py-6 text-center text-xs text-ink-2">
           {result.format.toUpperCase()} does not preview in a browser. The file
-          is written and ready to download.
+          is written and ready to save.
         </div>
       )}
 
@@ -416,6 +555,167 @@ function FigureCard({ result }) {
         <p className="border-t border-line px-3 py-2 text-xs leading-relaxed text-ink-2">
           {result.caption}
         </p>
+      )}
+
+      {zoomed && (
+        <Lightbox
+          title={result.title}
+          subtitle={meta}
+          onClose={() => setZoomed(false)}
+          actions={
+            <Button size="sm" onClick={save}>
+              Save as…
+            </Button>
+          }
+        >
+          <img
+            src={url}
+            alt={result.caption || result.title}
+            className="mx-auto block h-auto w-full max-w-5xl"
+          />
+          {result.caption && (
+            <p className="mx-auto mt-3 max-w-3xl text-center text-xs leading-relaxed text-ink-2">
+              {result.caption}
+            </p>
+          )}
+        </Lightbox>
+      )}
+    </figure>
+  )
+}
+
+/**
+ * A finished multi-panel figure.
+ *
+ * The caption is shown as selectable text, not as a note, because it is
+ * meant to be copied into a manuscript: it already names each panel by its
+ * letter and carries the caveats the panels would otherwise have printed
+ * on themselves.
+ */
+function CompositeCard({ result }) {
+  const [saved, setSaved] = useState('')
+  const [zoomed, setZoomed] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  const url = api.figureUrl(result.path)
+  const previewable = ['svg', 'png'].includes(result.format)
+  const filename = result.path.split('/').pop()
+
+  async function save() {
+    try {
+      const outcome = await saveServerFile(result.path, filename)
+      setSaved(outcome.cancelled ? '' : outcome.path || filename)
+    } catch (exc) {
+      setSaved('')
+      console.error(exc)
+    }
+  }
+
+  async function copyCaption() {
+    try {
+      await navigator.clipboard.writeText(result.caption)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      /* a window without clipboard permission: the text is selectable anyway */
+    }
+  }
+
+  const meta = `${result.format.toUpperCase()}${
+    result.vector ? ' · vector' : ` · ${result.dpi} dpi`
+  } · ${result.width_mm} × ${result.height_mm} mm · ${(result.bytes / 1024).toFixed(0)} kB`
+
+  return (
+    <figure className="overflow-hidden rounded-xl border border-line bg-surface-1">
+      <figcaption className="flex items-start justify-between gap-3 border-b border-line px-3 py-2">
+        <div className="min-w-0">
+          <p className="text-xs font-semibold text-ink-1">
+            {result.panels.map((p) => p.letter).join(' · ')}
+          </p>
+          <p className="mt-0.5 text-2xs text-ink-2">{meta}</p>
+          {saved && (
+            <p className="mt-0.5 truncate text-2xs text-good">Saved to {saved}</p>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {previewable && (
+            <Button size="sm" variant="ghost" onClick={() => setZoomed(true)}>
+              Enlarge
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => reveal(result.path)}>
+            Show file
+          </Button>
+          <Button size="sm" onClick={save}>
+            Save as…
+          </Button>
+        </div>
+      </figcaption>
+
+      {previewable ? (
+        <button
+          type="button"
+          onClick={() => setZoomed(true)}
+          className="figure-surface block w-full cursor-zoom-in p-2"
+          title="Click to enlarge"
+        >
+          <img
+            src={url}
+            alt="Assembled multi-panel figure"
+            className="mx-auto block max-h-[30rem] w-auto max-w-full"
+          />
+        </button>
+      ) : (
+        <div className="px-3 py-6 text-center text-xs text-ink-2">
+          {result.format.toUpperCase()} does not preview in a browser. The file
+          is written and ready to save.
+        </div>
+      )}
+
+      {result.notes?.length > 0 && (
+        <div className="border-t border-line px-3 py-2">
+          {result.notes.map((note) => (
+            <p key={note} className="text-2xs text-warn">
+              {note}
+            </p>
+          ))}
+        </div>
+      )}
+
+      <div className="border-t border-line px-3 py-2">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="text-2xs font-semibold uppercase tracking-wide text-ink-3">
+            Caption
+          </span>
+          <Button size="sm" variant="ghost" onClick={copyCaption}>
+            {copied ? 'Copied' : 'Copy'}
+          </Button>
+        </div>
+        <p className="select-text text-xs leading-relaxed text-ink-2">
+          {result.caption}
+        </p>
+      </div>
+
+      {zoomed && (
+        <Lightbox
+          title="Multi-panel figure"
+          subtitle={meta}
+          onClose={() => setZoomed(false)}
+          actions={
+            <Button size="sm" onClick={save}>
+              Save as…
+            </Button>
+          }
+        >
+          <img
+            src={url}
+            alt="Assembled multi-panel figure"
+            className="mx-auto block h-auto w-full max-w-5xl"
+          />
+          <p className="mx-auto mt-3 max-w-4xl select-text text-xs leading-relaxed text-ink-2">
+            {result.caption}
+          </p>
+        </Lightbox>
       )}
     </figure>
   )

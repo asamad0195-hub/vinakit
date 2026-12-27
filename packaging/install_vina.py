@@ -9,7 +9,7 @@ to the active interpreter, which is where :mod:`vinakit.app.jobs` looks and
 what a virtualenv already has on PATH.
 
     python packaging/install_vina.py
-    python packaging/install_vina.py --version 1.2.5 --dest ~/bin
+    python packaging/install_vina.py --version 1.2.7 --dest ~/bin
 
 Nothing here is required: if Vina is already on PATH, the toolkit uses it.
 ``vinakit doctor`` reports which copy was found.
@@ -32,7 +32,7 @@ from pathlib import Path
 #: "latest": Vina's scoring function has changed between minor versions, so
 #: silently upgrading the binary under a user would change their scores
 #: without changing anything they can see.
-DEFAULT_VERSION = "1.2.5"
+DEFAULT_VERSION = "1.2.7"
 
 #: Set by --allow-rosetta. A module-level flag rather than an argument
 #: threaded through, because asset_for_platform() is the one place that

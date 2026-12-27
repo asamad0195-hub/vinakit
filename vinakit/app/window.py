@@ -149,7 +149,10 @@ def launch(
         min_size=(MIN_WIDTH, MIN_HEIGHT),
         # The UI draws its own dark surface; matching it here stops a white
         # flash while the first paint happens.
-        background_color="#020617",
+        # A neutral near-black, matching the viewer canvas. The old value was
+        # the saturated navy the interface itself dropped, so the window
+        # flashed a colour that appears nowhere in the app any more.
+        background_color="#16181c",
         text_select=True,
     )
     # gui=None lets pywebview choose per platform: WebKit on macOS, EdgeHTML
