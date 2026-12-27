@@ -1,6 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as $3Dmol from '3dmol'
-import { Button, Empty, Field, Lightbox, Note, Select, Spinner, cx } from './ui.jsx'
+import {
+  Button,
+  Checkbox,
+  Empty,
+  Field,
+  Lightbox,
+  Note,
+  Select,
+  Spinner,
+  cx,
+} from './ui.jsx'
 import { saveDataUrl } from '../save.js'
 import {
   BACKGROUNDS,
@@ -98,32 +108,60 @@ export default function Viewer3D({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Which scene was last framed. The camera is only reset when the thing
+  // being shown changes; restyling keeps it. Re-framing on every style
+  // change threw away the user's rotation each time a colour was picked or
+  // an opacity slider moved, which is what made the colour controls feel
+  // broken rather than slow.
+  const framedRef = useRef(null)
+  // The models the last draw produced, so Recentre can frame them without
+  // redrawing the scene.
+  const ligandModelsRef = useRef([])
+
   useEffect(() => {
     const viewer = viewerRef.current
     if (!viewer || !receptorPath) return undefined
     let cancelled = false
 
-    ;(async () => {
-      setStatus('loading')
-      setError('')
-      try {
-        const ligandModels = await drawScene(viewer, scene, style, {
-          isCancelled: () => cancelled,
-        })
-        if (cancelled) return
-        frameScene(viewer, ligandModels, box, highlightResidues)
-        viewer.render()
-        setStatus('ready')
-      } catch (exc) {
-        if (!cancelled) {
-          setError(String(exc.message || exc))
-          setStatus('error')
+    // A colour input fires continuously while the picker is dragged, and
+    // each change rebuilds the scene -- with a surface on, that is seconds
+    // of work per frame. Style changes are coalesced; a scene change is
+    // drawn at once because it is a different structure.
+    const sceneChanged = framedRef.current !== scene
+    const delay = sceneChanged ? 0 : 120
+
+    const timer = setTimeout(() => {
+      ;(async () => {
+        setStatus('loading')
+        setError('')
+        // Hold the camera across a restyle so the view does not jump.
+        const keptView = sceneChanged ? null : currentView()
+        try {
+          const ligandModels = await drawScene(viewer, scene, style, {
+            isCancelled: () => cancelled,
+          })
+          if (cancelled) return
+          ligandModelsRef.current = ligandModels
+          if (keptView) {
+            viewer.setView(keptView)
+          } else {
+            frameScene(viewer, ligandModels, box, highlightResidues)
+            framedRef.current = scene
+          }
+          viewer.render()
+          setStatus('ready')
+        } catch (exc) {
+          if (!cancelled) {
+            setError(String(exc.message || exc))
+            setStatus('error')
+          }
         }
-      }
-    })()
+      })()
+    }, delay)
 
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, styleKey])
@@ -180,12 +218,29 @@ export default function Viewer3D({
             }),
           )}
           {toggle(style.surface, 'Surface', () => set({ surface: !style.surface }))}
+          {highlightResidues.length > 0 &&
+            toggle(style.showContacts, 'Contacts', () =>
+              set({ showContacts: !style.showContacts }),
+            )}
           {box && toggle(style.showBox, 'Search box', () => set({ showBox: !style.showBox }))}
           {crystalPath &&
             toggle(style.showCrystal, 'Crystal ligand', () =>
               set({ showCrystal: !style.showCrystal }),
             )}
           <span className="mx-0.5 h-4 w-px bg-line" />
+          <Button
+            size="sm"
+            variant="ghost"
+            title="Recentre on the poses"
+            onClick={() => {
+              const viewer = viewerRef.current
+              if (!viewer) return
+              frameScene(viewer, ligandModelsRef.current, box, highlightResidues)
+              viewer.render()
+            }}
+          >
+            Recentre
+          </Button>
           {toggle(showStyle, 'Colours', () => setShowStyle((v) => !v))}
           <Button size="sm" variant="ghost" onClick={() => setShowExport(true)}>
             Export image
@@ -265,6 +320,18 @@ function Slider({ label, value, onChange, min = 0, max = 1, step = 0.05 }) {
   )
 }
 
+// Carbon colour for the contact sticks. The heteroatoms keep their
+// conventional colours in every case; only carbon changes, which is the
+// convention these schemes exist for.
+const CONTACT_SCHEMES = [
+  ['cyanCarbon', 'Cyan carbons'],
+  ['greenCarbon', 'Green carbons'],
+  ['yellowCarbon', 'Yellow carbons'],
+  ['whiteCarbon', 'White carbons'],
+  ['magentaCarbon', 'Magenta carbons'],
+  ['orangeCarbon', 'Orange carbons'],
+]
+
 function StylePanel({ style, set, poseCount, onClose, onReset }) {
   return (
     <div className="absolute bottom-16 left-3 z-10 w-64 space-y-3 rounded-xl border border-line bg-surface-0 p-3 shadow-xl">
@@ -338,6 +405,25 @@ function StylePanel({ style, set, poseCount, onClose, onReset }) {
         onChange={(crystalColour) => set({ crystalColour })}
       />
       <Swatch label="Search box" value={style.boxColour} onChange={(boxColour) => set({ boxColour })} />
+
+      <Field label="Contact residues">
+        <Select
+          value={style.contactScheme}
+          onChange={(event) => set({ contactScheme: event.target.value })}
+        >
+          {CONTACT_SCHEMES.map(([key, label]) => (
+            <option key={key} value={key}>
+              {label}
+            </option>
+          ))}
+        </Select>
+      </Field>
+      <Checkbox
+        label="Label contact residues"
+        hint="Shown when a pose touches 16 or fewer"
+        checked={style.labelResidues}
+        onChange={(labelResidues) => set({ labelResidues })}
+      />
 
       <Field label="Background">
         <Select

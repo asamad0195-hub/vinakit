@@ -38,6 +38,7 @@ const PAGES = [
   ['run', 'Run', 'Watch the job as it goes'],
   ['results', 'Results', 'Ranked table, poses and contacts'],
   ['analysis', 'Analysis', 'Publication figures'],
+  ['admet', 'Properties', 'Descriptors and rule panels per compound'],
   ['export', 'Export', 'Score tables, contacts and mol2 files'],
   ['receptor', 'Receptor check', 'Sequence and variant report'],
   ['environment', 'Environment', 'Which backends are present'],
@@ -46,7 +47,6 @@ const PAGES = [
 const DETAIL_TABS = [
   ['poses', 'Binding modes'],
   ['diagram', '2D contacts'],
-  ['admet', 'Properties'],
 ]
 
 export default function App() {
@@ -62,6 +62,9 @@ export default function App() {
   const [poses, setPoses] = useState(null)
   const [structures, setStructures] = useState(null)
   const [admet, setAdmet] = useState(null)
+  // Compounds whose best pose is overlaid for comparison. Empty means the
+  // viewer is showing one compound's modes instead.
+  const [compareNames, setCompareNames] = useState([])
   const [variants, setVariants] = useState(null)
   const [variantsError, setVariantsError] = useState('')
   const [selected, setSelected] = useState(null)
@@ -174,7 +177,27 @@ export default function App() {
   }, [admet, selected, results])
 
   // Which pose files the 3D viewer should draw.
+  //
+  // Two modes. Normally the chosen compound's binding modes, each one
+  // toggled on or off. In compare mode the *best* pose of several
+  // compounds instead, which is the question "where do these bind
+  // relative to each other" rather than "how sure is the search about
+  // this one".
   const viewerPoses = useMemo(() => {
+    if (compareNames.length) {
+      const wanted = new Set(compareNames.map(normalise))
+      return (poses?.ligands || [])
+        .filter((l) => wanted.has(normalise(l.ligand)))
+        .map((l) => {
+          const best = (l.modes || []).find((m) => m.pose_file)
+          if (!best) return null
+          return {
+            path: best.pose_file,
+            label: `${l.ligand} · best · ${best.affinity?.toFixed(2)}`,
+          }
+        })
+        .filter(Boolean)
+    }
     if (!selectedPoses) return []
     return selectedPoses.modes
       .filter((m) => shownModes.includes(m.mode) && m.pose_file)
@@ -182,7 +205,7 @@ export default function App() {
         path: m.pose_file,
         label: `${selected} · mode ${m.mode} · ${m.affinity?.toFixed(2)}`,
       }))
-  }, [selectedPoses, shownModes, selected])
+  }, [selectedPoses, shownModes, selected, compareNames, poses])
 
   const receptorPath = useMemo(() => {
     const files = structures?.receptor || []
@@ -253,10 +276,21 @@ export default function App() {
               admet={admet}
               shownModes={shownModes}
               setShownModes={setShownModes}
+              poses={poses}
+              compareNames={compareNames}
+              setCompareNames={setCompareNames}
             />
           )}
 
           {page === 'analysis' && <AnalysisPage runId={runId} />}
+          {page === 'admet' && (
+            <AdmetPage
+              admet={admet}
+              selected={selected}
+              onSelect={setSelected}
+              loading={loading}
+            />
+          )}
           {page === 'export' && <ConvertPanel runId={runId} />}
 
           {page === 'receptor' && (
@@ -276,12 +310,160 @@ export default function App() {
   )
 }
 
+/**
+ * Overlay the best pose of several compounds.
+ *
+ * The viewer otherwise answers "how sure is the search about this
+ * compound", by stacking one compound's modes. This answers the other
+ * question a screen raises -- do these compounds occupy the same site, or
+ * different ones -- which needs one pose each from several compounds.
+ */
+function CompareBar({ ligands, compareNames, setCompareNames, selected }) {
+  const [open, setOpen] = useState(false)
+  const active = compareNames.length > 0
+
+  if (ligands.length < 2) return null
+
+  return (
+    <div className="shrink-0 rounded-xl border border-line bg-surface-1 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-2xs font-semibold uppercase tracking-wider text-ink-2">
+          Compare best poses
+        </span>
+        <Button size="sm" onClick={() => setOpen((v) => !v)}>
+          {open ? 'Hide list' : `Choose compounds (${ligands.length})`}
+        </Button>
+        {active && (
+          <>
+            <span className="text-2xs text-ink-2">
+              {compareNames.length} overlaid · the modes list is paused
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => setCompareNames([])}>
+              Back to modes
+            </Button>
+          </>
+        )}
+        {!active && (
+          <span className="text-2xs text-ink-2">
+            Showing the binding modes of {selected || 'the selected compound'}
+          </span>
+        )}
+      </div>
+
+      {open && (
+        <div className="mt-2 flex flex-wrap gap-1.5 border-t border-line pt-2">
+          {ligands.map((l) => {
+            const on = compareNames.includes(l.ligand)
+            return (
+              <button
+                key={l.ligand}
+                type="button"
+                onClick={() =>
+                  setCompareNames((current) =>
+                    current.includes(l.ligand)
+                      ? current.filter((n) => n !== l.ligand)
+                      : [...current, l.ligand],
+                  )
+                }
+                className={cx(
+                  'rounded-lg border px-2 py-1 text-2xs transition',
+                  on
+                    ? 'border-accent bg-accent-wash font-semibold text-accent-strong'
+                    : 'border-line text-ink-1 hover:bg-surface-2',
+                )}
+              >
+                {l.ligand}
+              </button>
+            )
+          })}
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => setCompareNames(ligands.map((l) => l.ligand))}
+          >
+            All
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 /* ------------------------------------------------------------------ */
+
+/**
+ * Compound properties, on a page of its own.
+ *
+ * These were a third tab in a 24 rem column beside the 3D view, which gave
+ * twelve descriptors and seven rule panels about a quarter of the width
+ * they need. They also describe the compound rather than the pose, so they
+ * belong next to the library rather than next to the structure.
+ */
+function AdmetPage({ admet, selected, onSelect, loading }) {
+  const profiles = admet?.profiles || []
+  const current = useMemo(() => {
+    if (!profiles.length) return null
+    return (
+      profiles.find((p) => p.name === selected) ||
+      profiles.find((p) => normalise(p.name) === normalise(selected || '')) ||
+      profiles[0]
+    )
+  }, [profiles, selected])
+
+  if (loading) return <Spinner label="Profiling compounds" />
+  if (!profiles.length) {
+    return (
+      <Empty title="No compound profiles" icon="◎">
+        Open a run whose library could be read. Profiling needs the SMILES
+        that were docked, not just the poses that came out.
+      </Empty>
+    )
+  }
+
+  return (
+    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <Panel
+        title="Compounds"
+        subtitle={`${profiles.length} profiled`}
+        className="min-h-0"
+        bodyClass="p-2 max-h-[34rem] overflow-auto"
+      >
+        {profiles.map((profile) => {
+          const active = current && profile.name === current.name
+          return (
+            <button
+              key={profile.name}
+              type="button"
+              onClick={() => onSelect(profile.name)}
+              className={cx(
+                'mb-0.5 block w-full truncate rounded-lg px-3 py-2 text-left text-xs transition',
+                active
+                  ? 'bg-accent-wash font-semibold text-accent-strong'
+                  : 'text-ink-1 hover:bg-surface-2',
+              )}
+              title={profile.name}
+            >
+              {profile.name}
+            </button>
+          )
+        })}
+      </Panel>
+
+      <Panel
+        title={current?.name || 'No compound selected'}
+        subtitle="Computed from structure; none of it is measured"
+        className="min-h-0"
+      >
+        <AdmetPanel profile={current} caveats={admet?.caveats} />
+      </Panel>
+    </div>
+  )
+}
 
 function Sidebar({ page, setPage, runId, running }) {
   // Pages that read a finished run are disabled until one is open, with the
   // reason given, rather than offered and then found empty.
-  const needsRun = new Set(['results', 'analysis', 'export', 'receptor'])
+  const needsRun = new Set(['results', 'analysis', 'admet', 'export', 'receptor'])
 
   return (
     <nav className="flex w-56 shrink-0 flex-col overflow-auto border-r border-line bg-surface-1 p-2">
@@ -457,10 +639,13 @@ function ResultsPage(props) {
     runId, results, loading, error, selected, onSelect, admetByName,
     receptorPath, viewerPoses, structures, detailTab, setDetailTab,
     selectedPoses, selectedComparison, selectedProfile, admet,
-    shownModes, setShownModes,
+    shownModes, setShownModes, poses, compareNames, setCompareNames,
   } = props
 
   const [showSummary, setShowSummary] = useState(false)
+  // The 2D map already works out which residues the pose touches, so the
+  // 3D view borrows them rather than asking the server a second time.
+  const [contactResidues, setContactResidues] = useState([])
 
   if (loading) return <Spinner label="Opening run" />
   if (error) return <Note tone="bad">{error}</Note>
@@ -474,41 +659,20 @@ function ResultsPage(props) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4">
-      <Panel
-        title="Ranked compounds"
-        subtitle={`${results.rows?.length ?? 0} docked states · ${runId}`}
-        actions={
-          <Button size="sm" onClick={() => setShowSummary((v) => !v)}>
-            {showSummary ? 'Hide report' : 'Show report'}
-          </Button>
-        }
-        className="min-h-[18rem] flex-[1.1]"
-      >
-        {showSummary ? (
-          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-ink-2">
-            {results.summary || 'No summary was written for this run.'}
-          </pre>
-        ) : (
-          <>
-            <RunCaveats caveats={results.caveats} />
-            <ResultsTable
-              rows={results.rows}
-              columns={results.columns}
-              selected={selected}
-              onSelect={onSelect}
-              admetByName={admetByName}
-            />
-          </>
-        )}
-      </Panel>
+      <CompareBar
+        ligands={poses?.ligands || []}
+        compareNames={compareNames}
+        setCompareNames={setCompareNames}
+        selected={selected}
+      />
 
-      <div className="grid min-h-[22rem] flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className="grid min-h-[26rem] flex-[1.3] grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <Viewer3D
           receptorPath={receptorPath}
           poses={viewerPoses}
           crystalPath={structures?.crystal_ligand?.path}
           box={structures?.box}
-          highlightResidues={[]}
+          highlightResidues={contactResidues}
         />
 
         <div className="flex min-h-0 flex-col gap-2">
@@ -547,6 +711,7 @@ function ResultsPage(props) {
                       : [...current, mode],
                   )
                 }
+                onSetModes={setShownModes}
               />
             )}
             {detailTab === 'diagram' && (
@@ -554,14 +719,41 @@ function ResultsPage(props) {
                 runId={runId}
                 ligand={selectedPoses?.ligand || selected}
                 pose={shownModes[0] || 1}
+                onResidues={setContactResidues}
               />
-            )}
-            {detailTab === 'admet' && (
-              <AdmetPanel profile={selectedProfile} caveats={admet?.caveats} />
             )}
           </Panel>
         </div>
       </div>
+
+      <Panel
+        title="Ranked compounds"
+        subtitle={`${results.rows?.length ?? 0} docked states · ${runId}`}
+        actions={
+          <Button size="sm" onClick={() => setShowSummary((v) => !v)}>
+            {showSummary ? 'Hide report' : 'Show report'}
+          </Button>
+        }
+        className="min-h-[16rem] flex-1"
+      >
+        {showSummary ? (
+          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-ink-2">
+            {results.summary || 'No summary was written for this run.'}
+          </pre>
+        ) : (
+          <>
+            <RunCaveats caveats={results.caveats} />
+            <ResultsTable
+              rows={results.rows}
+              columns={results.columns}
+              selected={selected}
+              onSelect={onSelect}
+              admetByName={admetByName}
+            />
+          </>
+        )}
+      </Panel>
+
     </div>
   )
 }

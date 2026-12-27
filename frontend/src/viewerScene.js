@@ -49,6 +49,8 @@ export const DEFAULT_STYLE = {
   background: 'dark',
   showBox: true,
   showCrystal: true,
+  showContacts: true,
+  contactScheme: 'cyanCarbon',
   labelResidues: true,
 }
 
@@ -113,30 +115,49 @@ export async function drawScene(viewer, scene, style, { isCancelled = () => fals
       viewer.setStyle({}, { cartoon: { hidden: true } })
     }
 
-    // Pocket residues as sticks, so contacts are visible rather than
-    // buried inside the cartoon.
-    const resi = highlightResidues
-      .map((label) => parseInt(String(label).split(':').pop(), 10))
-      .filter((n) => !Number.isNaN(n))
-    if (resi.length) {
-      viewer.addStyle({ resi }, { stick: { radius: 0.14, colorscheme: 'cyanCarbon' } })
-      // Labels are capped. A pocket lined by forty residues drawn with
-      // forty labels is a grey mass with the structure hidden behind it,
-      // which is worse than no labels: the sticks still show where the
-      // contacts are.
-      const labelled = resi.slice(0, MAX_LABELS)
-      if (style.labelResidues && resi.length <= LABEL_LIMIT) {
-        viewer.addResLabels(
-          { resi: labelled },
-          {
-            font: 'IBM Plex Mono',
-            fontSize: 10,
-            fontColor: palette.labelInk,
-            backgroundColor: palette.labelBg,
-            backgroundOpacity: 0.8,
-            showBackground: true,
-          },
-        )
+    // Contact residues as sticks, so what the ligand touches is visible
+    // rather than buried inside the cartoon.
+    //
+    // Selected per chain. A selection of bare residue numbers picks that
+    // number out of *every* chain, so in a dimer the contacts of one copy
+    // lit up the equivalent residues of the other as well.
+    const byChain = new Map()
+    for (const label of highlightResidues) {
+      const text = String(label)
+      const [chain, number] = text.includes(':')
+        ? [text.slice(0, text.indexOf(':')), text.slice(text.indexOf(':') + 1)]
+        : ['', text]
+      const resi = parseInt(number, 10)
+      if (Number.isNaN(resi)) continue
+      if (!byChain.has(chain)) byChain.set(chain, [])
+      byChain.get(chain).push(resi)
+    }
+    const contactCount = [...byChain.values()].reduce((n, list) => n + list.length, 0)
+
+    if (style.showContacts && contactCount) {
+      for (const [chain, resi] of byChain) {
+        const selection = chain ? { chain, resi } : { resi }
+        viewer.addStyle(selection, {
+          stick: { radius: 0.14, colorscheme: style.contactScheme || 'cyanCarbon' },
+        })
+        // Labels are capped. A pocket lined by forty residues drawn with
+        // forty labels is a grey mass with the structure hidden behind it,
+        // which is worse than no labels: the sticks still show where the
+        // contacts are.
+        if (style.labelResidues && contactCount <= LABEL_LIMIT) {
+          const labelled = resi.slice(0, MAX_LABELS)
+          viewer.addResLabels(
+            chain ? { chain, resi: labelled } : { resi: labelled },
+            {
+              font: 'IBM Plex Mono',
+              fontSize: 10,
+              fontColor: palette.labelInk,
+              backgroundColor: palette.labelBg,
+              backgroundOpacity: 0.8,
+              showBackground: true,
+            },
+          )
+        }
       }
     }
 
