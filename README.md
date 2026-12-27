@@ -64,9 +64,12 @@ toggle in the header.
 - **Export to SYBYL mol2.** Poses, prepared ligands or the receptor, with
   the bond-order route reported per file (see below).
 
-Install: [`docs/INSTALL.md`](docs/INSTALL.md). The short version is
-`conda env create -f environment.yml`, `conda activate vinakit`, then the
-Vina package for your platform, then `pip install -e ".[app,analysis]"`.
+Install: `./install.sh` on macOS and Linux, or
+`powershell -ExecutionPolicy Bypass -File install.ps1` on Windows. It
+installs Miniforge if you have no conda, builds the environment, picks the
+right AutoDock Vina for the machine, and runs the environment check. Every
+route, including doing it by hand, is in
+[`docs/INSTALL.md`](docs/INSTALL.md).
 
 ### Where inputs come from
 
@@ -191,7 +194,26 @@ cannot ask, it refuses rather than guessing.**
 ## Installation
 
 Full instructions, including the standalone bundle, are in
-[`docs/INSTALL.md`](docs/INSTALL.md). The recommended path:
+[`docs/INSTALL.md`](docs/INSTALL.md).
+
+```bash
+git clone https://github.com/asamad0195-hub/vinakit.git
+cd vinakit
+./install.sh                            # macOS and Linux
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1    # Windows
+```
+
+The script finds a working conda or offers to install Miniforge, builds
+the `vinakit` environment, installs the AutoDock Vina package that suits
+the platform, installs vinakit, and finishes with `doctor`. It is safe to
+re-run: an existing environment is updated, never rebuilt or pruned. Pass
+`--help` for the options, which include a different environment name and
+leaving Vina out.
+
+Doing it by hand is four commands and three traps:
 
 ```bash
 conda env create -f environment.yml     # or: mamba env create -f environment.yml

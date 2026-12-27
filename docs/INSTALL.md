@@ -5,9 +5,53 @@ all work on macOS, Windows and Linux.
 
 | | Use it when | Effort |
 |---|---|---|
-| [Conda](#1-conda-recommended) | You want the app working and will run it from a terminal or a shortcut | One command, a few minutes |
+| [The installer script](#0-the-installer-script) | Almost always | One command |
+| [Conda, by hand](#1-conda-recommended) | You want to see every step, or to deviate from one | Four commands, a few minutes |
 | [pip](#2-pip) | You already have a working RDKit environment | One command |
 | [A frozen bundle](#3-building-a-standalone-bundle) | You are handing the app to someone with no Python | Build it yourself per platform |
+
+## 0. The installer script
+
+```bash
+git clone https://github.com/asamad0195-hub/vinakit.git
+cd vinakit
+./install.sh
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It does what the rest of this page describes: finds a working conda or
+offers to install Miniforge, builds the `vinakit` environment, installs
+the AutoDock Vina package that suits the platform, installs vinakit, and
+runs `doctor`.
+
+It never calls `conda activate`. That is the one failure this page spends
+most of its length on, and it disappears if nothing depends on shell
+state: every step runs through an absolute path into the environment, and
+the script proves the interpreter is inside that environment before it
+installs anything into it.
+
+Safe to re-run: an existing environment is updated, not rebuilt, and
+nothing is pruned from it -- a second run cannot take away a package you
+installed yourself.
+
+Options worth knowing (`--help` lists them all):
+
+| | |
+|---|---|
+| `--name NAME` | a different environment name |
+| `--extras ""` | the command-line tool only, no app or analysis extras |
+| `--skip-vina` | leave AutoDock Vina out |
+| `--env-file PATH` | build from a different conda environment file |
+| `-y`, `--yes` | do not prompt; install Miniforge if it is missing |
+
+On Windows the same options are PowerShell-style: `-Name`, `-Extras`,
+`-SkipVina`, `-EnvFile`, `-Yes`.
+
+Read the rest of this page if the script fails, or if you want to know
+why each step is what it is.
 
 Whichever you choose, finish with:
 
