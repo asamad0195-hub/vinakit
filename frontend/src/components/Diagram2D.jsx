@@ -77,7 +77,7 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
         <Button onClick={download}>Export SVG</Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-ink-600/70 bg-ink-900 p-2">
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface-2 p-2">
         {data.ok ? (
           <div
             className="[&>svg]:h-auto [&>svg]:w-full"

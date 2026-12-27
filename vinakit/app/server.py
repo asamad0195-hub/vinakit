@@ -28,6 +28,17 @@ from ..logging_setup import get_logger
 
 log = get_logger("app.server")
 
+try:  # pragma: no cover - exercised by the absence of the dependency
+    # `from __future__ import annotations` turns every annotation into a
+    # string, and FastAPI resolves those against this module's globals — not
+    # against the locals of create_app(), where the rest of FastAPI is
+    # imported. UploadFile is the one FastAPI type used *as an annotation*,
+    # so it has to be a module global or /api/upload fails at request time
+    # with "TypeAdapter[...UploadFile...] is not fully defined".
+    from fastapi import UploadFile
+except ImportError:
+    UploadFile = Any  # create_app() raises SystemExit before this is used
+
 
 def _require_fastapi():
     try:
@@ -43,7 +54,7 @@ def create_app(workspace: Optional[Path] = None):
     """Build the FastAPI application."""
     _require_fastapi()
 
-    from fastapi import Body, FastAPI, File, HTTPException, Query, UploadFile
+    from fastapi import Body, FastAPI, File, HTTPException, Query
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import (
         FileResponse,
@@ -56,7 +67,11 @@ def create_app(workspace: Optional[Path] = None):
     from fastapi.staticfiles import StaticFiles
 
     from .. import admet as admet_mod
+    from .. import convert as convert_mod
+    from .. import defaults
     from .. import depict as depict_mod
+    from .. import figures as figures_mod
+    from .. import pdbio
     from .. import poses as poses_mod
     from .. import variants as variants_mod
     from ..pdbio import load_structure
@@ -224,6 +239,230 @@ def create_app(workspace: Optional[Path] = None):
             args.append("--blind")
         job = manager.submit(args, kind="box", label=source, outdir=outdir)
         return job.as_dict()
+
+    # -- fetching a structure ---------------------------------------------
+
+    @app.post("/api/structure/fetch")
+    def fetch_structure(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Download a PDB entry and describe what is in it.
+
+        This runs before any job, so the structure can be looked at and the
+        binding site chosen from what the file actually contains, rather
+        than typing an ID and hoping. The entry is cached in the workspace,
+        and the path returned is the one a run should then be given.
+        """
+        raw = str(payload.get("pdb_id") or "").strip()
+        given_path = str(payload.get("path") or "").strip()
+
+        if given_path:
+            # An uploaded structure gets the same inspection as a fetched
+            # one. Without it, a file with no bound ligand looks fine right
+            # up until the run refuses to guess a site.
+            path = safe_path(given_path)
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="no such file")
+            text = path.read_text(errors="replace")
+            pdb_id = path.stem
+        elif raw:
+            if not pdbio.looks_like_pdb_id(raw):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"{raw!r} is not a PDB ID. Expected four characters "
+                        "starting with a digit, such as 1M17."
+                    ),
+                )
+            pdb_id = pdbio.normalise_pdb_id(raw)
+            cache = root / "structures"
+            cache.mkdir(parents=True, exist_ok=True)
+            try:
+                text, path = pdbio.fetch_pdb(pdb_id, cache_dir=cache)
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            except (RuntimeError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+        else:
+            raise HTTPException(
+                status_code=400, detail="give a PDB ID or an uploaded path"
+            )
+
+        try:
+            structure = pdbio.parse_pdb(text, path=path, pdb_id=pdb_id)
+        except Exception as exc:  # a malformed entry, rare but real
+            raise HTTPException(
+                status_code=422,
+                detail=f"{pdb_id} downloaded but could not be parsed: {exc}",
+            ) from exc
+
+        # Candidate sites: a bound ligand is usually the best marker, so
+        # report them biggest-first with enough detail to choose between
+        # them. Buffer components are flagged rather than hidden.
+        hetero = []
+        for residue in structure.het_residues():
+            hetero.append(
+                {
+                    "resname": residue.resname,
+                    "chain": residue.chain,
+                    "resseq": residue.resseq,
+                    "n_atoms": len(residue.atoms),
+                    "label": f"{residue.chain}:{residue.resseq}",
+                    "likely_buffer": residue.resname in defaults.BUFFER_HET,
+                }
+            )
+        hetero.sort(key=lambda h: (h["likely_buffer"], -h["n_atoms"]))
+
+        chains = []
+        for chain in structure.chains():
+            sequence = structure.observed_sequence(chain)
+            chains.append(
+                {
+                    "chain": chain,
+                    "n_residues": len(sequence),
+                    "sequence_preview": sequence[:60],
+                }
+            )
+
+        return {
+            "pdb_id": pdb_id,
+            "path": str(path),
+            "title": structure.header.get("TITLE", ""),
+            "classification": structure.header.get("HEADER", ""),
+            "method": structure.method,
+            "resolution": structure.resolution,
+            "n_models": structure.n_models,
+            "chains": chains,
+            "hetero": hetero,
+            "n_waters": len(structure.waters()),
+            "has_site_records": bool(structure.sites),
+            "bytes": path.stat().st_size,
+        }
+
+    # -- publication figures ----------------------------------------------
+
+    @app.get("/api/runs/{run_id}/figures")
+    def list_figures(run_id: str) -> dict[str, Any]:
+        """Which figures this run has the data for."""
+        directory = run_dir(run_id)
+        try:
+            data = figures_mod.load_run(directory)
+        except figures_mod.FigureError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "run_id": run_id,
+            "figures": figures_mod.catalogue(data),
+            "formats": list(figures_mod.FORMATS),
+            "vector_formats": list(figures_mod.VECTOR_FORMATS),
+        }
+
+    @app.post("/api/runs/{run_id}/figures")
+    def make_figures(
+        run_id: str, payload: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
+        """Render the chosen figures at publication settings."""
+        directory = run_dir(run_id)
+        keys = payload.get("keys") or []
+        if not isinstance(keys, list) or not keys:
+            raise HTTPException(status_code=400, detail="choose at least one figure")
+        try:
+            rendered = figures_mod.render(
+                directory,
+                [str(k) for k in keys],
+                fmt=str(payload.get("format") or "svg"),
+                dpi=int(payload.get("dpi") or 300),
+                transparent=bool(payload.get("transparent")),
+            )
+        except figures_mod.FigureError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"run_id": run_id, "results": rendered}
+
+    @app.get("/api/figure")
+    def get_figure(path: str = Query(...)):
+        """Serve a rendered figure, inline for preview or as a download."""
+        resolved = safe_path(path)
+        if not resolved.is_file():
+            raise HTTPException(status_code=404, detail="no such figure")
+        media = {
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".pdf": "application/pdf",
+            ".tiff": "image/tiff",
+            ".eps": "application/postscript",
+        }.get(resolved.suffix.lower(), "application/octet-stream")
+        return FileResponse(resolved, media_type=media, filename=resolved.name)
+
+    # -- format conversion -------------------------------------------------
+
+    @app.post("/api/convert/mol2")
+    def convert_mol2(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Convert structures to SYBYL mol2.
+
+        The record returned says how the bond orders were arrived at, which
+        is the difference between a usable mol2 and one whose atom types
+        are guesswork.
+        """
+        raw_paths = payload.get("paths") or []
+        if isinstance(raw_paths, str):
+            raw_paths = [raw_paths]
+        if not raw_paths:
+            raise HTTPException(status_code=400, detail="choose at least one file")
+
+        sources = [safe_path(str(p)) for p in raw_paths]
+        missing = [str(p) for p in sources if not p.is_file()]
+        if missing:
+            raise HTTPException(
+                status_code=404, detail=f"no such file: {missing[0]}"
+            )
+
+        out_dir = (
+            safe_path(str(payload["out_dir"]))
+            if payload.get("out_dir")
+            else sources[0].parent / "mol2"
+        )
+        poses = payload.get("poses")
+        records = convert_mod.to_mol2_many(
+            sources,
+            out_dir,
+            poses=int(poses) if poses else None,
+            charges=str(payload.get("charges") or "gasteiger"),
+        )
+        return {
+            "out_dir": str(out_dir),
+            "results": [r.as_dict() for r in records],
+        }
+
+    @app.get("/api/runs/{run_id}/convertible")
+    def convertible(run_id: str) -> dict[str, Any]:
+        """Files in a run that are worth converting, grouped by what they are."""
+        directory = run_dir(run_id)
+
+        def listing(folder: Path, patterns: tuple[str, ...]) -> list[dict[str, Any]]:
+            if not folder.is_dir():
+                return []
+            found: list[dict[str, Any]] = []
+            for pattern in patterns:
+                for item in sorted(folder.glob(pattern)):
+                    found.append(
+                        {
+                            "name": item.name,
+                            "path": str(item),
+                            # An SDF states its bonds; a PDBQT does not, and
+                            # only Meeko's remark can recover them.
+                            "explicit_bonds": item.suffix.lower()
+                            in (".sdf", ".mol", ".mol2"),
+                        }
+                    )
+            return found
+
+        return {
+            "run_id": run_id,
+            "poses": listing(directory / "interactions", ("*.sdf",))
+            + listing(directory / "poses", ("*.pdbqt",)),
+            "docked": listing(directory / "docked", ("*.pdbqt",)),
+            "ligands": listing(directory / "ligands", ("*.pdbqt",)),
+            "receptor": listing(
+                directory / "receptor", ("*.pdbqt", "*_h.pdb", "*_clean.pdb")
+            ),
+        }
 
     # -- uploads -----------------------------------------------------------
 

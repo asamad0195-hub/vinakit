@@ -43,15 +43,15 @@ export default function JobConsole({ job, onCancel }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="rounded-xl border border-ink-600/70 bg-ink-800/40 p-3">
+      <div className="rounded-xl border border-line bg-surface-1 p-3">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <StatusDot status={job.status} />
-              <span className="text-sm font-semibold text-slate-100">{job.label}</span>
-              <span className="text-2xs text-slate-500">{job.kind}</span>
+              <span className="text-sm font-semibold text-ink-1">{job.label}</span>
+              <span className="text-2xs text-ink-2">{job.kind}</span>
             </div>
-            <p className="mt-0.5 tnum text-2xs text-slate-500">
+            <p className="mt-0.5 tnum text-2xs text-ink-2">
               {Math.round(job.elapsed)}s elapsed
               {job.stage && ` · ${job.stage}`}
             </p>
@@ -65,13 +65,13 @@ export default function JobConsole({ job, onCancel }) {
 
         {job.progress && (
           <div className="mt-3">
-            <div className="mb-1 flex justify-between text-2xs text-slate-400">
+            <div className="mb-1 flex justify-between text-2xs text-ink-2">
               <span>{job.progress.label}</span>
               <span className="tnum">
                 {job.progress.done}/{job.progress.total}
               </span>
             </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-ink-700">
+            <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
               <div
                 className="h-full rounded-full bg-accent transition-[width] duration-500"
                 style={{ width: `${job.progress.percent}%` }}
@@ -94,7 +94,7 @@ export default function JobConsole({ job, onCancel }) {
         )}
       </div>
 
-      <div className="flex gap-1 border-b border-ink-600/60">
+      <div className="flex gap-1 border-b border-line">
         {tabs.map(([key, label]) => (
           <button
             key={key}
@@ -103,8 +103,8 @@ export default function JobConsole({ job, onCancel }) {
             className={cx(
               '-mb-px border-b-2 px-3 py-1.5 text-2xs font-medium transition-colors',
               tab === key
-                ? 'border-accent text-accent-soft'
-                : 'border-transparent text-slate-500 hover:text-slate-300',
+                ? 'border-accent text-accent-strong'
+                : 'border-transparent text-ink-2 hover:text-ink-1',
             )}
           >
             {label}
@@ -118,13 +118,13 @@ export default function JobConsole({ job, onCancel }) {
             {(job.decisions || []).map((decision, index) => (
               <li
                 key={index}
-                className="rounded-lg border border-ink-600/60 bg-ink-900/40 px-3 py-2 text-2xs leading-relaxed text-slate-300"
+                className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-2xs leading-relaxed text-ink-1"
               >
                 {decision}
               </li>
             ))}
             {!job.decisions?.length && (
-              <p className="px-1 py-4 text-2xs text-slate-500">
+              <p className="px-1 py-4 text-2xs text-ink-2">
                 No automatic choices recorded yet.
               </p>
             )}
@@ -136,27 +136,27 @@ export default function JobConsole({ job, onCancel }) {
             {checks.map((check, index) => (
               <li
                 key={index}
-                className="flex items-start gap-2 rounded-lg border border-ink-600/60 bg-ink-900/40 px-3 py-2"
+                className="flex items-start gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2"
               >
                 <Verdict value={check.verdict} />
-                <span className="text-2xs leading-relaxed text-slate-300">{check.text}</span>
+                <span className="text-2xs leading-relaxed text-ink-1">{check.text}</span>
               </li>
             ))}
             {!checks.length && (
-              <p className="px-1 py-4 text-2xs text-slate-500">No checks reported yet.</p>
+              <p className="px-1 py-4 text-2xs text-ink-2">No checks reported yet.</p>
             )}
           </ul>
         )}
 
         {tab === 'log' && (
-          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-slate-400">
+          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-ink-2">
             {(job.log || []).join('\n') || 'Waiting for output…'}
           </pre>
         )}
       </div>
 
       {tab === 'log' && (
-        <label className="flex items-center gap-2 text-2xs text-slate-500">
+        <label className="flex items-center gap-2 text-2xs text-ink-2">
           <input
             type="checkbox"
             checked={pinned}
@@ -173,10 +173,10 @@ export default function JobConsole({ job, onCancel }) {
 function StatusDot({ status }) {
   const map = {
     running: 'bg-accent animate-pulse',
-    queued: 'bg-slate-500',
+    queued: 'bg-surface-3',
     succeeded: 'bg-good',
     failed: 'bg-bad',
     cancelled: 'bg-warn',
   }
-  return <span className={cx('h-2 w-2 shrink-0 rounded-full', map[status] || 'bg-slate-500')} />
+  return <span className={cx('h-2 w-2 shrink-0 rounded-full', map[status] || 'bg-surface-3')} />
 }

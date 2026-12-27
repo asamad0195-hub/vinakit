@@ -351,6 +351,80 @@ def build_parser() -> argparse.ArgumentParser:
         help="where downloaded structures and UniProt entries are kept",
     )
 
+    # convert
+    convert_parser = subparsers.add_parser(
+        "convert",
+        help="convert structures to SYBYL mol2",
+        description=(
+            "Write SYBYL mol2 for a pose, a library or a receptor.\n\n"
+            "A docked PDBQT states no bond orders and has its non-polar "
+            "hydrogens merged away, so converting one directly produces a "
+            "file whose atom types are guesswork and whose hydrogens are "
+            "missing. Where Meeko recorded the input SMILES, the molecule "
+            "is rebuilt from it instead and the docked coordinates laid "
+            "onto it. Every file reports which route it took."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    convert_parser.add_argument(
+        "inputs", type=Path, nargs="+", help="files to convert"
+    )
+    convert_parser.add_argument(
+        "-o", "--out-dir", type=Path, default=None,
+        help="where to write (default: a mol2/ folder beside the first input)",
+    )
+    convert_parser.add_argument(
+        "--charges", default="gasteiger",
+        choices=["gasteiger", "mmff94", "eem", "none"],
+        help="partial-charge model for the charge column (default: gasteiger)",
+    )
+    convert_parser.add_argument(
+        "--poses", type=int, default=None, metavar="N",
+        help="write only the best N modes from a docked file (default: all)",
+    )
+    convert_parser.add_argument(
+        "--strict", action="store_true",
+        help="refuse rather than write a file whose bond orders were guessed",
+    )
+
+    # figures
+    figures_parser = subparsers.add_parser(
+        "figures",
+        help="render publication figures from a finished run",
+        description=(
+            "Draw figures from a run's own tables, as vector files or "
+            "raster at a stated resolution. With no --figure, every figure "
+            "the run has data for is drawn."
+        ),
+    )
+    figures_parser.add_argument(
+        "run", type=Path, help="a finished run directory"
+    )
+    figures_parser.add_argument(
+        "-f", "--figure", action="append", dest="figure_keys", metavar="KEY",
+        help="which figure to draw; repeatable (default: all available)",
+    )
+    figures_parser.add_argument(
+        "-o", "--out-dir", type=Path, default=None,
+        help="where to write (default: a figures/ folder inside the run)",
+    )
+    figures_parser.add_argument(
+        "--format", default="svg", dest="figure_format",
+        help="svg, pdf, png, tiff or eps (default: svg)",
+    )
+    figures_parser.add_argument(
+        "--dpi", type=int, default=300,
+        help="resolution for raster formats (default: 300)",
+    )
+    figures_parser.add_argument(
+        "--transparent", action="store_true",
+        help="transparent background instead of white",
+    )
+    figures_parser.add_argument(
+        "--list", action="store_true", dest="figure_list",
+        help="list the figures available for this run and exit",
+    )
+
     # prep-ligands
     prep_ligands = subparsers.add_parser(
         "prep-ligands", help="2D SDF or SMILES to docking-ready PDBQT"
@@ -716,6 +790,97 @@ def cmd_app(args) -> int:
     )
 
 
+def cmd_convert(args) -> int:
+    """Convert structures to SYBYL mol2.
+
+    Exits 0 when every file converted with bond orders that were stated or
+    recovered, 1 when at least one had to be guessed, and 2 when a file
+    failed outright -- so a pipeline can refuse a mol2 whose atom types
+    cannot be trusted instead of carrying it downstream.
+    """
+    from . import convert as convert_mod
+
+    out_dir = args.out_dir or (args.inputs[0].parent / "mol2")
+    guessed = False
+    failed = False
+
+    for source in args.inputs:
+        target = Path(out_dir) / f"{Path(source).stem}.mol2"
+        try:
+            record = convert_mod.to_mol2(
+                source,
+                target,
+                poses=args.poses,
+                charges=args.charges,
+                allow_perceived=not args.strict,
+            )
+        except (convert_mod.ConversionError, deps.MissingDependency) as exc:
+            print(f"{Path(source).name}: {exc}", file=sys.stderr)
+            failed = True
+            continue
+
+        print(record.explain())
+        if not record.trustworthy_typing:
+            guessed = True
+
+    if failed:
+        return 2
+    return 1 if guessed else 0
+
+
+def cmd_figures(args) -> int:
+    """Render publication figures from a finished run."""
+    from . import figures as figures_mod
+
+    try:
+        data = figures_mod.load_run(args.run)
+    except figures_mod.FigureError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    entries = figures_mod.catalogue(data)
+
+    if args.figure_list:
+        for entry in entries:
+            mark = " " if entry["available"] else "-"
+            print(f" {mark} {entry['key']:<24} {entry['title']}")
+            print(f"     {entry['description']}")
+            if not entry["available"]:
+                print(f"     unavailable: needs {entry['needs']}")
+        return 0
+
+    keys = args.figure_keys or [e["key"] for e in entries if e["available"]]
+    if not keys:
+        print(
+            "this run has no table any figure can be drawn from",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        results = figures_mod.render(
+            args.run,
+            keys,
+            out_dir=args.out_dir,
+            fmt=args.figure_format,
+            dpi=args.dpi,
+            transparent=args.transparent,
+        )
+    except figures_mod.FigureError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    for result in results:
+        if result["ok"]:
+            size = result["bytes"] / 1024
+            detail = "vector" if result["vector"] else f"{result['dpi']} dpi"
+            print(f"  {result['path']}  ({detail}, {size:.0f} kB)")
+        else:
+            print(f"  {result['key']}: {result['error']}", file=sys.stderr)
+
+    return 0 if all(r["ok"] for r in results) else 1
+
+
 def cmd_variants(args) -> int:
     """Compare a structure's chains against their reference sequences.
 
@@ -775,6 +940,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "convert":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_convert(args)
+    if args.command == "figures":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_figures(args)
 
     try:
         config = build_config(_cli_values(args), getattr(args, "config", None))

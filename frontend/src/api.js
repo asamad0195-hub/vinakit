@@ -65,9 +65,51 @@ export const api = {
     const form = new FormData()
     form.append('file', file)
     const response = await fetch('/api/upload', { method: 'POST', body: form })
-    if (!response.ok) throw new Error('upload failed')
+    if (!response.ok) {
+      let detail = 'upload failed'
+      try {
+        const body = await response.json()
+        if (body.detail) detail = body.detail
+      } catch {
+        /* not JSON */
+      }
+      throw new Error(detail)
+    }
     return response.json()
   },
+
+  // Fetch a PDB entry and describe it, before committing to a run.
+  fetchStructure: (pdbId) =>
+    request('/api/structure/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ pdb_id: pdbId }),
+    }),
+
+  // The same description for a structure already on disk.
+  describeStructure: (path) =>
+    request('/api/structure/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+
+  // Publication figures.
+  figureCatalogue: (runId) =>
+    request(`/api/runs/${encodeURIComponent(runId)}/figures`),
+  renderFigures: (runId, payload) =>
+    request(`/api/runs/${encodeURIComponent(runId)}/figures`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  figureUrl: (path) => `/api/figure?path=${encodeURIComponent(path)}`,
+
+  // SYBYL mol2 conversion.
+  convertible: (runId) =>
+    request(`/api/runs/${encodeURIComponent(runId)}/convertible`),
+  convertMol2: (payload) =>
+    request('/api/convert/mol2', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 // Subscribe to a job's progress. Returns an unsubscribe function.
