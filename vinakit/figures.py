@@ -1193,4 +1193,7 @@ def _place_image(subfig, payload: dict[str, Any]) -> None:
     ax.set_axis_off()
     title = payload.get("title")
     if title:
-        ax.set_title(title, loc="left", fontsize=8)
+        # Centred, not left-aligned: an image panel has no y-axis labels,
+        # so its axes start at the panel's left edge and a left-aligned
+        # title lands under the panel letter.
+        ax.set_title(title, loc="center", fontsize=8)

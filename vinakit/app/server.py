@@ -1251,9 +1251,24 @@ def _coerce(value: str) -> Any:
 
 
 def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
+    """The interaction SDF for one ligand's pose.
+
+    The two spellings of a ligand have to be reconciled here. The results
+    table and every caller that reads from it use the display name the
+    pipeline assigns -- "gefitinib [protomer 2/2]" -- while pose files use
+    a filesystem-safe form, "gefitinib_protomer2of2_out_pose1.sdf". A
+    literal match never succeeds for a protomer, and the display name
+    contains a slash, so using it in a glob asks for a file in a directory
+    that does not exist. Every diagram request for a protomer was
+    answering 404 as a result, which read as "this pose has no interaction
+    analysis" when the analysis was there all along.
+
+    Both sides are folded the same way `_residues_for_ligand` folds them.
+    """
     folder = directory / "interactions"
     if not folder.is_dir():
         return None
+
     candidates = [
         folder / f"{ligand}_out_pose{pose}.sdf",
         folder / f"{ligand}_pose{pose}.sdf",
@@ -1261,8 +1276,18 @@ def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
     for candidate in candidates:
         if candidate.exists():
             return candidate
-    for path in folder.glob(f"{ligand}*pose{pose}.sdf"):
-        return path
+
+    def fold(name: str) -> str:
+        folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
+        return re.sub(r"[^a-z0-9]+", "", folded)
+
+    wanted = fold(ligand)
+    suffixes = (fold(f"_out_pose{pose}"), fold(f"_pose{pose}"))
+    for path in sorted(folder.glob("*.sdf")):
+        stem = fold(path.stem)
+        for suffix in suffixes:
+            if stem == wanted + suffix:
+                return path
     return None
 
 

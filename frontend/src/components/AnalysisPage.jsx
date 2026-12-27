@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
 import { Button, Checkbox, Empty, Field, Lightbox, Note, Panel, Select, Spinner, cx } from './ui'
 import { reveal, saveServerFile } from '../save.js'
+import { bestPoseScene } from '../pocketScene.js'
+import { DEFAULT_STYLE, renderToPng } from '../viewerScene.js'
 
 // Figures are rendered by Matplotlib on the Python side rather than drawn in
 // the browser, because what a journal asks for is a vector file at a stated
@@ -41,6 +43,8 @@ export default function AnalysisPage({ runId }) {
   const [composite, setComposite] = useState(null)
   const [mode, setMode] = useState('separate')
   const [width, setWidth] = useState('double')
+  const [pocket, setPocket] = useState(true)
+  const [scene, setScene] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -61,6 +65,14 @@ export default function AnalysisPage({ runId }) {
         setChosen(new Set(data.figures.filter((f) => f.available).map((f) => f.key)))
       })
       .catch((exc) => !cancelled && setError(exc.message))
+
+    // The pocket panel is drawn in the browser, so the scene it needs is
+    // assembled up front rather than at assemble time, where a failure
+    // would look like the figure having failed.
+    bestPoseScene(runId)
+      .then((data) => !cancelled && setScene(data))
+      .catch(() => !cancelled && setScene(null))
+
     return () => {
       cancelled = true
     }
@@ -85,6 +97,8 @@ export default function AnalysisPage({ runId }) {
   }, [])
 
   const isVector = (catalogue?.vector_formats || ['svg', 'pdf', 'eps']).includes(format)
+  const canRenderPocket = Boolean(scene?.receptorPath && scene?.poses?.length)
+  const panelCount = chosen.size + (mode === 'composite' && pocket && canRenderPocket ? 1 : 0)
 
   async function render() {
     setRendering(true)
@@ -93,9 +107,31 @@ export default function AnalysisPage({ runId }) {
       const payload = { keys: [...chosen], format, transparent }
       if (!isVector) payload.dpi = dpi
       if (mode === 'composite') {
+        const images = []
+        if (pocket && canRenderPocket) {
+          // Rendered here because nothing on the Python side draws a
+          // protein. Drawn on white at the panel's printed size, so it
+          // sits beside the plotted panels rather than looking pasted in.
+          const dataUrl = await renderToPng(
+            scene,
+            { ...DEFAULT_STYLE, background: 'paper', labelResidues: true },
+            { widthPx: 1600, heightPx: 1300, zoom: 1.9 },
+          )
+          images.push({
+            data: dataUrl,
+            title: `${scene.label}${
+              Number.isFinite(scene.affinity) ? ` · ${scene.affinity.toFixed(2)} kcal mol⁻¹` : ''
+            }`,
+            caption:
+              `Top-scoring pose of ${scene.label} in the search box, with ` +
+              'the contacted residues drawn as sticks. A docked pose, not ' +
+              'an experimental one.',
+          })
+        }
         const data = await api.renderComposite(runId, {
           ...payload,
           width,
+          images,
           name: `${runId}-figure`,
         })
         setComposite(data)
@@ -214,6 +250,20 @@ export default function AnalysisPage({ runId }) {
             </Field>
 
             {mode === 'composite' && (
+              <Checkbox
+                label="Include the pocket view"
+                hint={
+                  canRenderPocket
+                    ? `The top pose of ${scene.label} in the search box, rendered here and placed as a panel.`
+                    : 'This run has no pose that can be drawn.'
+                }
+                checked={pocket && canRenderPocket}
+                disabled={!canRenderPocket}
+                onChange={setPocket}
+              />
+            )}
+
+            {mode === 'composite' && (
               <Field
                 label="Printed width"
                 hint="Drawn at final size, so nothing is rescaled and the type stays at the size it was set."
@@ -239,13 +289,13 @@ export default function AnalysisPage({ runId }) {
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={rendering || chosen.size === 0}
+              disabled={rendering || panelCount === 0}
               onClick={render}
             >
               {rendering
                 ? 'Rendering…'
                 : mode === 'composite'
-                  ? `Assemble ${chosen.size} panel${chosen.size === 1 ? '' : 's'}`
+                  ? `Assemble ${panelCount} panel${panelCount === 1 ? '' : 's'}`
                   : `Render ${chosen.size} figure${chosen.size === 1 ? '' : 's'}`}
             </Button>
           </div>

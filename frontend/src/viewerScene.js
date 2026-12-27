@@ -239,7 +239,7 @@ export function frameScene(viewer, ligandModels, box, highlightResidues = []) {
  * never 300 dpi at 89 mm. WebGL will not rasterise a detached canvas, so
  * the offscreen host is attached but positioned out of view.
  */
-export async function renderToPng(scene, style, { widthPx, heightPx, view }) {
+export async function renderToPng(scene, style, { widthPx, heightPx, view, zoom }) {
   const host = document.createElement('div')
   host.style.cssText = `position:fixed;left:-20000px;top:0;width:${widthPx}px;height:${heightPx}px;`
   document.body.appendChild(host)
@@ -255,6 +255,10 @@ export async function renderToPng(scene, style, { widthPx, heightPx, view }) {
     const ligandModels = await drawScene(viewer, scene, style)
     if (view) viewer.setView(view)
     else frameScene(viewer, ligandModels, scene.box, scene.highlightResidues)
+    // A figure panel wants the pocket, not the whole fold: the on-screen
+    // framing deliberately pulls back to show the box, which at panel size
+    // leaves the ligand a few pixels across.
+    if (zoom) viewer.zoom(zoom)
     viewer.render()
     return viewer.pngURI()
   } finally {
