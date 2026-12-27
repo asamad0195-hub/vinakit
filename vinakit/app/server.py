@@ -898,8 +898,20 @@ def create_app(workspace: Optional[Path] = None):
         pose: int = Query(1),
         include_vdw: bool = Query(False),
         fmt: str = Query("json"),
+        theme: str = Query("dark"),
+        width: int = Query(760),
+        height: int = Query(560),
     ):
-        """2D interaction diagram for one pose."""
+        """2D interaction diagram for one pose.
+
+        ``theme`` picks the canvas: "dark" to read on screen, "paper" for a
+        white background a journal will take without the figure having to be
+        redrawn by hand. The size is a parameter because the diagram was
+        being drawn at one size and then squeezed into whichever column it
+        landed in, which collapsed the residue labels onto each other.
+        """
+        width = max(360, min(int(width), 2400))
+        height = max(300, min(int(height), 2400))
         directory = run_dir(run_id)
         sdf = _find_pose_sdf(directory, ligand, pose)
         if sdf is None:
@@ -917,6 +929,9 @@ def create_app(workspace: Optional[Path] = None):
             by_residue,
             ligand_name=ligand,
             include_vdw=include_vdw,
+            theme=theme if theme in depict_mod.THEMES else "dark",
+            width=width,
+            height=height,
         )
         if fmt == "svg":
             if not rendered.ok:

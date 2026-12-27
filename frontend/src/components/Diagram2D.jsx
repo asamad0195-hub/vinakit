@@ -1,37 +1,54 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../api.js'
-import { Button, Empty, Note, Spinner } from './ui.jsx'
+import { Button, Empty, Lightbox, Note, Select, Spinner } from './ui.jsx'
 import { saveText } from '../save.js'
 
 /**
  * The schematic 2D interaction diagram.
  *
+ * Two things about how it is shown matter as much as what it draws.
+ *
+ * The diagram is laid out at a fixed pixel size, with a ring of residue
+ * chips around the molecule. Squeezing that into a 384 px side column, as
+ * this used to be, overlaps every chip with its neighbours: the figure is
+ * not responsive, it is a drawing. So the side column gets a readable
+ * thumbnail and the diagram proper opens at full size.
+ *
  * The caption the server returns travels with the figure rather than being
  * dropped: it states that the layout carries no geometric meaning, and, if
  * the receptor was read without chemical perception, that whole classes of
- * interaction are missing from the picture rather than absent from the pose.
- * A clean-looking diagram with no caption would imply a complete one.
+ * interaction are missing from the picture rather than absent from the
+ * pose. A clean-looking diagram with no caption would imply a complete one.
  */
 export default function Diagram2D({ runId, ligand, pose = 1 }) {
   const [state, setState] = useState({ status: 'idle' })
   const [includeVdw, setIncludeVdw] = useState(false)
+  const [theme, setTheme] = useState('dark')
+  const [expanded, setExpanded] = useState(false)
   const [saved, setSaved] = useState('')
 
   useEffect(() => {
     if (!runId || !ligand) {
       setState({ status: 'idle' })
-      return
+      return undefined
     }
     let cancelled = false
     setState({ status: 'loading' })
     api
-      .diagram(runId, ligand, pose, includeVdw)
+      .diagram(runId, ligand, pose, includeVdw, {
+        theme,
+        // Drawn generously and scaled down to fit, rather than drawn small:
+        // the chips keep their spacing relative to the molecule either way,
+        // and the same file is what gets exported.
+        width: 1100,
+        height: 820,
+      })
       .then((data) => !cancelled && setState({ status: 'ready', data }))
       .catch((error) => !cancelled && setState({ status: 'error', error: error.message }))
     return () => {
       cancelled = true
     }
-  }, [runId, ligand, pose, includeVdw])
+  }, [runId, ligand, pose, includeVdw, theme])
 
   if (state.status === 'idle') {
     return (
@@ -58,7 +75,7 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
   const { data } = state
 
   async function download() {
-    const name = `${ligand}-pose${pose}-interactions.svg`
+    const name = `${ligand}-pose${pose}-interactions-${theme}.svg`
     try {
       const result = await saveText(data.svg, name, 'image/svg+xml')
       setSaved(result.cancelled ? '' : result.path || name)
@@ -68,30 +85,78 @@ export default function Diagram2D({ runId, ligand, pose = 1 }) {
     }
   }
 
+  // The SVG carries its own width and height. Letting it fill the width of
+  // whatever box it is in, with the aspect ratio preserved, is what keeps
+  // the chips legible instead of overlapping.
+  const figure = (
+    <div
+      className="[&>svg]:h-auto [&>svg]:w-full"
+      dangerouslySetInnerHTML={{ __html: data.svg }}
+    />
+  )
+
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
+          size="sm"
           variant={includeVdw ? 'primary' : 'ghost'}
           onClick={() => setIncludeVdw((v) => !v)}
         >
-          van der Waals contacts
+          van der Waals
         </Button>
-        <Button onClick={download}>Export SVG</Button>
+        <Select
+          value={theme}
+          onChange={(event) => setTheme(event.target.value)}
+          className="w-auto"
+        >
+          <option value="dark">Dark</option>
+          <option value="paper">White — for print</option>
+        </Select>
+        <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}>
+          Full size
+        </Button>
+        <Button size="sm" onClick={download}>
+          Save SVG
+        </Button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line bg-surface-2 p-2">
-        {data.ok ? (
-          <div
-            className="[&>svg]:h-auto [&>svg]:w-full"
-            dangerouslySetInnerHTML={{ __html: data.svg }}
-          />
-        ) : (
-          <Empty title="Could not draw this pose">{data.error}</Empty>
-        )}
-      </div>
+      {saved && <Note tone="good">Saved to {saved}</Note>}
+
+      {data.ok ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          title="Click to open at full size"
+          className="min-h-0 flex-1 cursor-zoom-in overflow-auto rounded-xl border border-line bg-surface-2 p-2 text-left"
+        >
+          {figure}
+        </button>
+      ) : (
+        <Empty title="Could not draw this pose">{data.error}</Empty>
+      )}
 
       {data.caption && <Note tone="info">{data.caption}</Note>}
+
+      {expanded && (
+        <Lightbox
+          title={`${ligand} — pose ${pose}`}
+          subtitle="Contacts from the top-scoring pose. The layout is schematic: distances on this drawing mean nothing."
+          onClose={() => setExpanded(false)}
+          actions={
+            <Button size="sm" onClick={download}>
+              Save SVG
+            </Button>
+          }
+        >
+          <div className="mx-auto max-w-5xl">
+            {figure}
+            {data.caption && (
+              <p className="mt-3 text-xs leading-relaxed text-ink-2">{data.caption}</p>
+            )}
+          </div>
+        </Lightbox>
+      )}
     </div>
   )
 }

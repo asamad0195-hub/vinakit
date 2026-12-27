@@ -72,6 +72,43 @@ PERCEPTION_DEPENDENT = {"pistacking", "pication", "cationic", "anionic", "metal"
 #: Key -1 is RDKit's default for any element not listed. Carbon is a light
 #: grey rather than pure white so that heteroatom labels still stand out
 #: against it.
+#: Atom colours for a white canvas. Conventional heteroatom colours, but
+#: darkened so that they hold their contrast against paper rather than
+#: against a near-black field.
+PAPER_ATOM_PALETTE: dict[int, tuple[float, float, float]] = {
+    -1: (0.10, 0.11, 0.13),
+    6: (0.10, 0.11, 0.13),   # carbon
+    7: (0.13, 0.33, 0.78),   # nitrogen
+    8: (0.80, 0.14, 0.14),   # oxygen
+    9: (0.11, 0.55, 0.30),   # fluorine
+    15: (0.80, 0.42, 0.06),  # phosphorus
+    16: (0.65, 0.52, 0.04),  # sulfur
+    17: (0.13, 0.57, 0.22),  # chlorine
+    35: (0.58, 0.31, 0.12),  # bromine
+    53: (0.43, 0.20, 0.65),  # iodine
+}
+
+#: Canvas colours per theme. "paper" is the one a journal takes: a figure
+#: on a near-black field has to be re-drawn before it can be submitted, and
+#: re-drawing it by hand is how a figure stops matching its data.
+THEMES: dict[str, dict[str, str]] = {
+    "dark": {
+        "background": "#020617",
+        "chip_fill": "#0f172a",
+        "chip_text": "#e2e8f0",
+        "legend_text": "#94a3b8",
+        "title": "#e2e8f0",
+    },
+    "paper": {
+        "background": "#ffffff",
+        "chip_fill": "#f4f6f9",
+        "chip_text": "#16181d",
+        "legend_text": "#53606f",
+        "title": "#16181d",
+    },
+}
+
+
 DARK_ATOM_PALETTE: dict[int, tuple[float, float, float]] = {
     -1: (0.85, 0.87, 0.91),
     6: (0.85, 0.87, 0.91),   # carbon
@@ -113,7 +150,9 @@ class Diagram:
         }
 
 
-def _ligand_svg(mol, width: int, height: int) -> tuple[str, dict[int, tuple[float, float]]]:
+def _ligand_svg(
+    mol, width: int, height: int, theme: str = "dark"
+) -> tuple[str, dict[int, tuple[float, float]]]:
     """Draw the ligand in 2D and report where each atom landed.
 
     The atom coordinates are needed so interaction spokes can start at the
@@ -144,7 +183,8 @@ def _ligand_svg(mol, width: int, height: int) -> tuple[str, dict[int, tuple[floa
     # legible. Repaint the palette for a dark canvas, keeping heteroatoms in
     # their conventional colours so the figure still reads the way a chemist
     # expects (O red, N blue, S yellow, halogens green).
-    for atomic_number, colour in DARK_ATOM_PALETTE.items():
+    palette = PAPER_ATOM_PALETTE if theme == "paper" else DARK_ATOM_PALETTE
+    for atomic_number, colour in palette.items():
         options.updateAtomPalette({atomic_number: colour})
     rdMolDraw2D.PrepareAndDrawMolecule(drawer, flat)
     drawer.FinishDrawing()
@@ -177,6 +217,7 @@ def render(
     height: int = 560,
     include_vdw: bool = False,
     backend_notes: Optional[list[str]] = None,
+    theme: str = "dark",
 ) -> Diagram:
     """Render a 2D interaction diagram as standalone SVG.
 
@@ -234,7 +275,7 @@ def render(
     diagram.residues = sorted(cleaned)
 
     try:
-        inner, _positions = _ligand_svg(mol, width, height)
+        inner, _positions = _ligand_svg(mol, width, height, theme)
     except Exception as exc:
         diagram.ok = False
         diagram.error = f"2D depiction failed: {exc}"
@@ -246,6 +287,7 @@ def render(
         width=width,
         height=height,
         ligand_name=ligand_name,
+        theme=theme,
     )
     diagram.caption = _caption(
         cleaned,
@@ -265,8 +307,10 @@ def _compose(
     width: int,
     height: int,
     ligand_name: str,
+    theme: str = "dark",
 ) -> str:
     """Place the residue ring around the molecule and join them with spokes."""
+    palette = THEMES.get(theme, THEMES["dark"])
     centre_x, centre_y = width / 2.0, height / 2.0
     # The ring sits outside the molecule drawing. RDKit fills the canvas, so
     # the molecule is first scaled down about the centre to leave room.
@@ -313,11 +357,11 @@ def _compose(
         chips.append(
             f'<g><title>{html.escape(f"{text}: {tooltip}")}</title>'
             f'<rect x="{anchor_x:.1f}" y="{y - 13:.1f}" width="{chip_w:.1f}" '
-            f'height="26" rx="13" fill="#0f172a" fill-opacity="0.92" '
+            f'height="26" rx="13" fill="{palette["chip_fill"]}" fill-opacity="0.92" '
             f'stroke="{style["colour"]}" stroke-width="1.5" />'
             f'<text x="{x:.1f}" y="{y + 5:.1f}" text-anchor="middle" '
             f'font-family="ui-sans-serif, system-ui, sans-serif" '
-            f'font-size="13" font-weight="600" fill="#e2e8f0">'
+            f'font-size="13" font-weight="600" fill="{palette["chip_text"]}">'
             f"{html.escape(text)}</text></g>"
         )
 
@@ -336,14 +380,14 @@ def _compose(
             f'stroke="{style["colour"]}" stroke-width="2" '
             f'stroke-dasharray="{style["dash"]}" />'
             f'<text x="48" y="{y + 4}" font-family="ui-sans-serif, system-ui, '
-            f'sans-serif" font-size="12" fill="#94a3b8">'
+            f'sans-serif" font-size="12" fill="{palette["legend_text"]}">'
             f'{html.escape(style.get("label", kind))}</text>'
         )
 
     title = (
         f'<text x="{width - 12}" y="22" text-anchor="end" '
         f'font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" '
-        f'font-weight="700" fill="#e2e8f0">{html.escape(ligand_name)}</text>'
+        f'font-weight="700" fill="{palette["title"]}">{html.escape(ligand_name)}</text>'
         if ligand_name
         else ""
     )
@@ -351,7 +395,7 @@ def _compose(
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" '
         f'height="{height}" viewBox="0 0 {width} {height}">'
-        f'<rect width="{width}" height="{height}" fill="#020617" />'
+        f'<rect width="{width}" height="{height}" fill="{palette["background"]}" />'
         f"{''.join(spokes)}"
         f'<g transform="translate({centre_x:.1f} {centre_y:.1f}) '
         f'scale({molecule_scale}) translate({-centre_x:.1f} {-centre_y:.1f})">'
