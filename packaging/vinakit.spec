@@ -48,6 +48,8 @@
 # licence carried alongside; the build copies it in next to the executable
 # and `deps.find_vina` looks there before PATH.
 
+import os
+import shutil as _shutil
 import sys
 from pathlib import Path
 
@@ -127,41 +129,108 @@ except Exception:
 
 # Open Babel, bundled whole.
 #
-# The `openbabel-wheel` distribution carries a complete Open Babel 3.1
-# installation inside the Python package: the shared libraries, the 127
-# format and forcefield plugins, the data tables, and the command-line
-# tools. PyInstaller collects the Python extension module and nothing else,
-# which produces the worst possible outcome: `import openbabel` succeeds and
-# then every conversion fails with "Unable to find OpenBabel plugins",
-# because the plugins are loaded by scanning a directory at runtime.
+# Open Babel finds its 127 format and forcefield plugins, and its data
+# tables, by scanning directories at runtime. PyInstaller collects the
+# Python extension module and nothing else, which produces the worst
+# possible outcome: `import openbabel` succeeds and then every conversion
+# fails with "Unable to find OpenBabel plugins".
 #
-# Copying the lib/, share/ and bin/ trees verbatim keeps that layout intact.
-# The executables locate libopenbabel through an RPATH of $ORIGIN/../lib, so
-# bin/ and lib/ have to stay siblings; the runtime hook points BABEL_LIBDIR
-# and BABEL_DATADIR at the copies and puts bin/ on PATH. The result is that
-# a frozen bundle carries its own Open Babel and does not ask the person to
-# install one, which matters most on Windows where there is no package
-# manager to install it from.
-try:
-    import openbabel as _openbabel
+# The trees live in one of two places, depending on how Open Babel was
+# installed:
+#
+#   * openbabel-wheel keeps a complete installation inside the Python
+#     package, so lib/, share/ and bin/ sit next to openbabel/__init__.py;
+#   * conda-forge's `openbabel` -- what environment.yml installs, and so
+#     what every supported platform actually uses -- puts them in the
+#     environment prefix instead: <prefix>/lib and <prefix>/share on macOS
+#     and Linux, <prefix>/Library/lib and <prefix>/Library/bin on Windows.
+#
+# Looking only inside the Python package found nothing on a conda install
+# and bundled no plugins at all, silently, because the trees it wanted were
+# simply absent. Both layouts are searched now.
+#
+# The plugins and the command-line tools go in as *binaries*, not data, so
+# that PyInstaller follows each one's shared-library imports and collects
+# what they need; obabel and obrms are run as subprocesses for conversions
+# and for symmetry-aware RMSD. The runtime hook points BABEL_LIBDIR and
+# BABEL_DATADIR at the copies and puts bin/ on PATH.
+def _openbabel_root():
+    """Where Open Babel's lib/share/bin trees live, wheel or conda."""
+    roots = []
+    try:
+        import openbabel as _openbabel
 
-    _ob_root = Path(_openbabel.__file__).parent
-    for _subdir in ("lib", "share", "bin"):
-        _source = _ob_root / _subdir
-        if _source.is_dir():
-            datas.append((str(_source), f"openbabel/{_subdir}"))
-    if not (_ob_root / "lib" / "openbabel").is_dir():
+        roots.append(Path(_openbabel.__file__).parent)
+    except Exception as exc:
+        print(f"[vinakit.spec] openbabel is not importable: {exc}")
+    prefix = Path(sys.prefix)
+    roots.append(prefix / "Library")  # conda on Windows
+    roots.append(prefix)  # conda on macOS and Linux
+    for root in roots:
+        if (root / "lib" / "openbabel").is_dir():
+            return root
+    return None
+
+
+_ob_root = _openbabel_root()
+if _ob_root is None:
+    print(
+        "[vinakit.spec] WARNING: found no Open Babel plugin directory in the "
+        "Python package or the environment prefix, so the frozen app will "
+        "need an Open Babel installation on PATH."
+    )
+else:
+    print(f"[vinakit.spec] Open Babel found under {_ob_root}")
+
+    # Plugins: lib/openbabel/<version>/*.so|.dll|.obf
+    for _version_dir in sorted((_ob_root / "lib" / "openbabel").glob("*")):
+        if not _version_dir.is_dir():
+            continue
+        _plugins = [p for p in _version_dir.iterdir() if p.is_file()]
+        for _plugin in _plugins:
+            binaries.append(
+                (str(_plugin), f"openbabel/lib/openbabel/{_version_dir.name}")
+            )
         print(
-            "[vinakit.spec] WARNING: the installed openbabel has no bundled "
-            "plugin directory, so the frozen app will need an Open Babel "
-            "installation on PATH."
+            f"[vinakit.spec]   {len(_plugins)} plugins from "
+            f"lib/openbabel/{_version_dir.name}"
         )
-except Exception as exc:
-    print(f"[vinakit.spec] Open Babel not bundled: {exc}")
+
+    # Data tables: share/openbabel/<version>/
+    _ob_share = _ob_root / "share" / "openbabel"
+    if _ob_share.is_dir():
+        for _version_dir in sorted(_ob_share.glob("*")):
+            if _version_dir.is_dir():
+                datas.append(
+                    (str(_version_dir), f"openbabel/share/openbabel/{_version_dir.name}")
+                )
+                print(f"[vinakit.spec]   data tables from share/openbabel/{_version_dir.name}")
+    else:
+        print(
+            "[vinakit.spec] WARNING: no share/openbabel data tables beside the "
+            "plugins; element and atom-type tables will be missing."
+        )
+
+    # The command-line tools.
+    _ob_bin = _ob_root / "bin"
+    _found_tools = []
+    for _tool in ("obabel", "obrms"):
+        for _name in ((_tool + ".exe", _tool) if os.name == "nt" else (_tool,)):
+            _path = _ob_bin / _name
+            if _path.is_file():
+                binaries.append((str(_path), "openbabel/bin"))
+                _found_tools.append(_name)
+                break
+    if _found_tools:
+        print(f"[vinakit.spec]   tools: {', '.join(_found_tools)}")
+    else:
+        print(
+            "[vinakit.spec] WARNING: neither obabel nor obrms was found in "
+            f"{_ob_bin}; conversions that shell out and the symmetry-aware "
+            "RMSD cross-check will be unavailable in the bundle."
+        )
 
 # AutoDock Vina, copied in beside the executable.
-import os
-import shutil as _shutil
 
 _vina = _shutil.which("vina")
 if _vina:
@@ -169,6 +238,10 @@ if _vina:
     # Apache-2.0 requires the licence to travel with the binary. Look for
     # one near it; if the build machine has none, say so loudly rather than
     # shipping the binary bare.
+    # A binary downloaded from the project's GitHub releases arrives on its
+    # own, and conda's package keeps its licence somewhere different again,
+    # so the repository carries a copy as the last resort. One of these
+    # always exists, and a build that found none would be undistributable.
     _vina_dir = Path(_vina).resolve().parent
     _licence = None
     for _candidate in (
@@ -176,18 +249,24 @@ if _vina:
         _vina_dir.parent / "LICENSE",
         _vina_dir.parent / "share" / "vina" / "LICENSE",
         _vina_dir.parent / "info" / "LICENSE.txt",
+        project_root / "licences" / "autodock-vina" / "LICENSE",
     ):
         if _candidate.is_file():
             _licence = _candidate
             break
     if _licence:
         datas.append((str(_licence), "licences/autodock-vina"))
+        print(f"[vinakit.spec] vina licence from {_licence}")
+        _notice = project_root / "licences" / "autodock-vina" / "NOTICE.txt"
+        if _notice.is_file():
+            datas.append((str(_notice), "licences/autodock-vina"))
     else:
-        print(
-            "[vinakit.spec] WARNING: bundling vina from "
-            f"{_vina} but found no LICENSE beside it. AutoDock Vina is "
-            "Apache-2.0 and the licence must ship with the binary -- add "
-            "one to licences/autodock-vina/ before distributing this build."
+        raise SystemExit(
+            "[vinakit.spec] bundling vina from "
+            f"{_vina} but found no LICENSE anywhere, not even the copy this "
+            "repository carries at licences/autodock-vina/LICENSE. AutoDock "
+            "Vina is Apache-2.0 and the licence has to travel with the "
+            "binary, so this build is refused rather than shipped bare."
         )
 else:
     print(

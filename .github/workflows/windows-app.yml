@@ -81,20 +81,85 @@ jobs:
       - name: Build
         run: pyinstaller --noconfirm --clean packaging/vinakit.spec
 
-      # A bundle that cannot start is worth catching here rather than on
-      # somebody's laptop. The app is a windowed binary, so it is checked
-      # through the CLI entry point in the same bundle.
-      - name: Smoke-test the bundle
+      # What the bundle contains. PyInstaller 6 puts everything but the
+      # executable itself under _internal/, so each check searches the tree
+      # rather than looking beside vinakit.exe.
+      - name: Check what went into the bundle
         run: |
           $exe = "dist/vinakit/vinakit.exe"
-          if (-not (Test-Path $exe)) { Write-Error "no executable at $exe" }
-          Write-Host "bundle size:"
-          "{0:N0} MB" -f ((Get-ChildItem dist/vinakit -Recurse | Measure-Object Length -Sum).Sum / 1MB)
-          if (Test-Path "dist/vinakit/vina.exe") {
-            Write-Host "vina is bundled:"
-            & "dist/vinakit/vina.exe" --version
+          if (-not (Test-Path $exe)) { throw "no executable at $exe" }
+          Write-Host ("bundle size: {0:N0} MB" -f ((Get-ChildItem dist/vinakit -Recurse | Measure-Object Length -Sum).Sum / 1MB))
+
+          $vina = Get-ChildItem dist/vinakit -Recurse -Filter "vina.exe" | Select-Object -First 1
+          if (-not $vina) { throw "vina.exe is not in the bundle, so it could not dock" }
+          Write-Host "vina: $($vina.FullName)"
+          & $vina.FullName --version
+
+          $licence = Get-ChildItem dist/vinakit -Recurse -Filter "LICENSE" |
+            Where-Object { $_.FullName -match "autodock-vina" } | Select-Object -First 1
+          if (-not $licence) { throw "the AutoDock Vina licence is not in the bundle; Apache-2.0 requires it" }
+          Write-Host "vina licence: $($licence.FullName)"
+
+          $index = Get-ChildItem dist/vinakit -Recurse -Filter "index.html" |
+            Where-Object { $_.FullName -match "app.static" } | Select-Object -First 1
+          if (-not $index) { throw "the built interface is not in the bundle" }
+          Write-Host "interface: $($index.FullName)"
+
+          $plugins = Get-ChildItem dist/vinakit -Recurse -Directory -Filter "openbabel" |
+            Where-Object { $_.FullName -match "lib.openbabel$" } | Select-Object -First 1
+          if ($plugins) {
+            $count = (Get-ChildItem $plugins.FullName -Recurse -File).Count
+            Write-Host "open babel: $count plugin files under $($plugins.FullName)"
           } else {
-            Write-Warning "vina.exe is NOT in the bundle; it will not be able to dock"
+            Write-Warning "no Open Babel plugin directory in the bundle; conversions will fail"
+          }
+
+      # The real test: start the frozen bundle's own server and ask it what
+      # it found. This runs every import the app makes -- RDKit, Meeko,
+      # ProLIF, MDAnalysis, matplotlib, Open Babel -- inside the bundle, on
+      # a machine with none of them installed outside it, and reports which
+      # backends resolve there. A bundle that passes the file checks above
+      # and fails here would otherwise reach somebody's laptop.
+      #
+      # vinakit.exe is a windowed binary with no console, so its own output
+      # goes nowhere; the HTTP API is how it can be questioned.
+      - name: Run the bundle and ask it what it found
+        run: |
+          $port = 8799
+          $proc = Start-Process -FilePath "dist/vinakit/vinakit.exe" `
+            -ArgumentList "--server-only","--host","127.0.0.1","--port","$port" `
+            -PassThru -WindowStyle Hidden
+          try {
+            $health = $null
+            foreach ($attempt in 1..60) {
+              Start-Sleep -Seconds 2
+              if ($proc.HasExited) { throw "the bundle exited with code $($proc.ExitCode) before serving" }
+              try {
+                $health = Invoke-RestMethod "http://127.0.0.1:$port/api/health" -TimeoutSec 5
+                break
+              } catch { }
+            }
+            if (-not $health) { throw "the bundle never answered on port $port" }
+            Write-Host "health: version=$($health.version) workspace=$($health.workspace)"
+
+            $page = Invoke-WebRequest "http://127.0.0.1:$port/" -TimeoutSec 20
+            if ($page.StatusCode -ne 200) { throw "the interface did not load: HTTP $($page.StatusCode)" }
+            Write-Host "interface served: $($page.Content.Length) bytes"
+
+            $doctor = Invoke-RestMethod "http://127.0.0.1:$port/api/doctor" -TimeoutSec 120
+            Write-Host ""
+            Write-Host "what the bundle found:"
+            foreach ($d in $doctor.dependencies) {
+              $mark = if ($d.available) { "yes" } else { if ($d.required) { "NO " } else { "opt" } }
+              Write-Host ("  [{0}] {1,-34} {2}" -f $mark, $d.name, $d.detail)
+            }
+            Write-Host ""
+            if (-not $doctor.ready) {
+              throw "the bundle is missing required backends: $($doctor.missing_required -join ', ')"
+            }
+            Write-Host "every required backend resolved inside the bundle"
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
           }
 
       - name: Add a README to the folder
