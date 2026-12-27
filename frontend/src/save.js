@@ -6,11 +6,11 @@
 // the user ends up looking at a bare SVG with no way back. Everything here
 // exists to make sure the page never navigates.
 //
-// In the window, the server shows a native save dialog (it runs in the same
-// process as the window, so it can). In a browser there is no such dialog
-// and an object-URL download is both correct and expected, so that is the
-// fallback -- the same code path works in `vinakit app --browser` and in
-// the Vite dev server.
+// Exports are written by the server into the results folder and the page is
+// told where they went. They used to go through a native save dialog every
+// time, which is modal: the request did not come back until someone answered
+// a dialog the page never mentioned, so an export read as a dead button.
+// `saveAs` still offers the dialog for when somewhere else is wanted.
 
 import { api } from './api.js'
 
@@ -42,20 +42,27 @@ function browserDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
+function describe(result) {
+  if (!result || !result.supported) return null
+  if (result.cancelled) return { ok: false, cancelled: true }
+  return { ok: true, path: result.saved, revealable: Boolean(result.can_reveal) }
+}
+
 /**
  * Save text the page already holds -- a CSV, an SVG built in the browser.
  *
- * Returns a short status the caller can show: where it went, or that the
- * user cancelled.
+ * Returns where it went, so the caller can show the path and offer to open
+ * the folder. `ask` raises the native save dialog instead.
  */
-export async function saveText(text, filename, mime = 'text/plain') {
-  if (await isDesktop()) {
-    const result = await api.saveFile({ content: text, name: filename })
-    if (result.supported) {
-      return result.saved
-        ? { ok: true, path: result.saved }
-        : { ok: false, cancelled: true }
-    }
+export async function saveText(text, filename, mime = 'text/plain', ask = false) {
+  try {
+    const outcome = describe(
+      await api.saveFile({ content: text, name: filename, ask }),
+    )
+    if (outcome) return outcome
+  } catch (error) {
+    if (ask) throw error
+    // Fall through to a browser download rather than losing the export.
   }
   browserDownload(new Blob([text], { type: mime }), filename)
   return { ok: true, path: null }
@@ -67,14 +74,12 @@ export async function saveText(text, filename, mime = 'text/plain') {
  * The figures and mol2 files are written server-side before the page ever
  * sees them, so this copies rather than re-encoding anything.
  */
-export async function saveServerFile(path, filename) {
-  if (await isDesktop()) {
-    const result = await api.saveFile({ path, name: filename })
-    if (result.supported) {
-      return result.saved
-        ? { ok: true, path: result.saved }
-        : { ok: false, cancelled: true }
-    }
+export async function saveServerFile(path, filename, ask = false) {
+  try {
+    const outcome = describe(await api.saveFile({ path, name: filename, ask }))
+    if (outcome) return outcome
+  } catch (error) {
+    if (ask) throw error
   }
   const response = await fetch(`/api/file?path=${encodeURIComponent(path)}`)
   if (!response.ok) throw new Error(`could not read ${filename}`)
@@ -83,25 +88,24 @@ export async function saveServerFile(path, filename) {
 }
 
 /** Save a data URL -- what a canvas render gives back. */
-export async function saveDataUrl(dataUrl, filename) {
+export async function saveDataUrl(dataUrl, filename, ask = false) {
   const response = await fetch(dataUrl)
   const blob = await response.blob()
-  if (await isDesktop()) {
-    // Round-tripping megabytes of base64 through JSON is wasteful, so the
-    // bytes go to a temporary file first and the dialog copies from there.
+  try {
     const buffer = await blob.arrayBuffer()
-    const result = await api.saveFile({
-      name: filename,
-      content: btoa(
-        Array.from(new Uint8Array(buffer), (b) => String.fromCharCode(b)).join(''),
-      ),
-      base64: true,
-    })
-    if (result.supported) {
-      return result.saved
-        ? { ok: true, path: result.saved }
-        : { ok: false, cancelled: true }
-    }
+    const outcome = describe(
+      await api.saveFile({
+        name: filename,
+        content: btoa(
+          Array.from(new Uint8Array(buffer), (b) => String.fromCharCode(b)).join(''),
+        ),
+        base64: true,
+        ask,
+      }),
+    )
+    if (outcome) return outcome
+  } catch (error) {
+    if (ask) throw error
   }
   browserDownload(blob, filename)
   return { ok: true, path: null }

@@ -30,6 +30,10 @@ export const api = {
     request('/api/reveal', { method: 'POST', body: JSON.stringify({ path }) }),
   doctor: () => request('/api/doctor'),
 
+  workspace: () => request('/api/workspace'),
+  setWorkspace: (payload) =>
+    request('/api/workspace', { method: 'POST', body: JSON.stringify(payload) }),
+
   listJobs: () => request('/api/jobs'),
   job: (id, withLog = false) => request(`/api/jobs/${id}${withLog ? '?log=true' : ''}`),
   cancelJob: (id) => request(`/api/jobs/${id}/cancel`, { method: 'POST' }),

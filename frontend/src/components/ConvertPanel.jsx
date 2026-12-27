@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import { saveText } from '../save.js'
+import { reveal, saveText } from '../save.js'
 import { Button, Checkbox, Empty, Field, Note, Panel, Select, Spinner, Verdict } from './ui'
 
 // The scores and the contacts are written to separate files by the
@@ -12,6 +12,7 @@ function ContactsExport({ runId }) {
   const [error, setError] = useState('')
 
   const [saved, setSaved] = useState('')
+  const [savedPath, setSavedPath] = useState('')
 
   async function download(layout) {
     setBusy(layout)
@@ -27,8 +28,13 @@ function ContactsExport({ runId }) {
       }
       const name = `${runId}_${layout === 'wide' ? 'contacts_by_ligand' : 'contacts'}.csv`
       const result = await saveText(await response.text(), name, 'text/csv')
-      if (result.cancelled) setSaved('')
-      else setSaved(result.path ? `Saved to ${result.path}` : `Saved ${name}`)
+      if (result.cancelled) {
+        setSaved('')
+        setSavedPath('')
+      } else {
+        setSaved(result.path ? `Saved to ${result.path}` : `Saved ${name}`)
+        setSavedPath(result.revealable ? result.path || '' : '')
+      }
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -65,7 +71,20 @@ function ContactsExport({ runId }) {
         They describe what the scoring function favoured. The caveat is
         repeated in the file's header so it survives a copy-paste.
       </Note>
-      {saved && <Note tone="good" className="mt-2">{saved}</Note>}
+      {saved && (
+        <Note tone="good" className="mt-2">
+          <span className="break-all">{saved}</span>
+          {savedPath && (
+            <button
+              type="button"
+              onClick={() => reveal(savedPath)}
+              className="ml-2 whitespace-nowrap underline underline-offset-2"
+            >
+              Show in Finder
+            </button>
+          )}
+        </Note>
+      )}
       {error && (
         <p className="mt-2 text-2xs text-rose-600">{error}</p>
       )}
@@ -179,8 +198,11 @@ export default function ConvertPanel({ runId }) {
         <Panel
           title="Files"
           subtitle={`${chosen.size} of ${total} selected`}
-          className="min-h-0 flex-1"
-          bodyClass="p-2"
+          className="min-h-0"
+          // A scrollable body with a real height, not flex-1: in this column
+          // the flexible panel collapsed to a single row, so the file list
+          // was unreachable and "Convert" stayed stuck at zero files.
+          bodyClass="p-2 max-h-[30rem] min-h-[14rem] overflow-auto"
         >
           {GROUPS.map(([key, label, hint]) => {
             const group = files?.[key] || []
@@ -282,6 +304,23 @@ export default function ConvertPanel({ runId }) {
         {error && (
           <Note tone="bad" className="mb-3">
             {error}
+          </Note>
+        )}
+
+        {results && (results.out_dirs?.length || results.out_dir) && (
+          <Note tone="good" className="mb-3">
+            <span className="break-all">
+              {results.out_dirs?.length === 1 || results.out_dir
+                ? `Written to ${results.out_dirs?.[0] || results.out_dir}`
+                : `Written to ${results.out_dirs.length} mol2 folders, one beside each source`}
+            </span>
+            <button
+              type="button"
+              onClick={() => reveal(results.out_dirs?.[0] || results.out_dir)}
+              className="ml-2 whitespace-nowrap underline underline-offset-2"
+            >
+              Show in Finder
+            </button>
           </Note>
         )}
 

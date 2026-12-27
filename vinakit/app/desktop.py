@@ -76,6 +76,34 @@ def save_dialog(suggested_name: str, directory: str = "") -> Optional[Path]:
     return Path(str(chosen))
 
 
+def pick_folder(start: str = "") -> Optional[Path]:
+    """Ask the user to choose a directory.
+
+    Used for the results folder. Unlike the per-file save dialog this is an
+    explicit, occasional choice, so a modal dialog is the right shape for it.
+    """
+    window = _window()
+    if window is None:
+        return None
+
+    import webview  # type: ignore
+
+    try:
+        chosen = window.create_file_dialog(
+            webview.FOLDER_DIALOG,
+            directory=start or str(Path.home()),
+        )
+    except Exception as error:  # pragma: no cover - toolkit-specific
+        log.warning("the folder dialog could not be shown: %s", error)
+        return None
+
+    if not chosen:
+        return None
+    if isinstance(chosen, (list, tuple)):
+        chosen = chosen[0]
+    return Path(str(chosen))
+
+
 def save_copy(source: Path, suggested_name: str = "") -> Optional[Path]:
     """Copy a file that already exists to a place the user picks."""
     target = save_dialog(suggested_name or source.name, directory=str(source.parent))

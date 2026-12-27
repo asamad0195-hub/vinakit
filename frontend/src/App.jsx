@@ -1,6 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, watchJob } from './api.js'
-import { Button, Empty, Note, Panel, Spinner, Verdict, cx } from './components/ui.jsx'
+import {
+  Button,
+  Empty,
+  Input,
+  Note,
+  Panel,
+  Spinner,
+  Verdict,
+  cx,
+} from './components/ui.jsx'
 import RunSetup from './components/RunSetup.jsx'
 import JobConsole from './components/JobConsole.jsx'
 import ResultsTable from './components/ResultsTable.jsx'
@@ -275,7 +284,7 @@ function Sidebar({ page, setPage, runId, running }) {
   const needsRun = new Set(['results', 'analysis', 'export', 'receptor'])
 
   return (
-    <nav className="w-56 shrink-0 overflow-auto border-r border-line bg-surface-1 p-2">
+    <nav className="flex w-56 shrink-0 flex-col overflow-auto border-r border-line bg-surface-1 p-2">
       {PAGES.map(([key, label, hint]) => {
         const blocked = needsRun.has(key) && !runId
         const active = page === key
@@ -312,7 +321,134 @@ function Sidebar({ page, setPage, runId, running }) {
           </button>
         )
       })}
+      <div className="flex-1" />
+      <WorkspaceCard />
+      <p className="px-3 pb-1 pt-2 text-2xs leading-snug text-ink-3">
+        Created by Abdus Samad and Claude
+      </p>
     </nav>
+  )
+}
+
+/**
+ * Where results are written, and a way to change it.
+ *
+ * Sits in the sidebar because it governs everything the app writes --
+ * runs, converted files and exports all land under this folder -- rather
+ * than belonging to any one page.
+ */
+function WorkspaceCard() {
+  const [info, setInfo] = useState(null)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      setInfo(await api.workspace())
+    } catch {
+      setInfo(null)
+    }
+  }, [])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  async function apply(payload) {
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api.setWorkspace(payload)
+      if (!result.cancelled) {
+        setEditing(false)
+        await load()
+        // Every page reads from the workspace, so the open run no longer
+        // necessarily exists; a reload is honest about that.
+        window.location.reload()
+      }
+    } catch (exc) {
+      setError(exc.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!info) return null
+
+  return (
+    <div className="mt-2 rounded-lg border border-line bg-surface-2 p-2.5">
+      <p className="text-2xs font-semibold uppercase tracking-wide text-ink-2">
+        Results folder
+      </p>
+      {editing ? (
+        <div className="mt-1.5 space-y-1.5">
+          <Input
+            value={draft}
+            autoFocus
+            spellCheck={false}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && draft.trim()) apply({ path: draft.trim() })
+              if (event.key === 'Escape') setEditing(false)
+            }}
+            placeholder="/path/to/folder"
+            className="text-2xs"
+          />
+          <div className="flex gap-1">
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy || !draft.trim()}
+              onClick={() => apply({ path: draft.trim() })}
+            >
+              {busy ? 'Moving…' : 'Use this'}
+            </Button>
+            <Button size="sm" onClick={() => setEditing(false)} disabled={busy}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <p
+            className="mt-1 break-all font-mono text-2xs leading-snug text-ink-1"
+            title={info.path}
+          >
+            {info.path}
+          </p>
+          <p className="mt-1 text-2xs text-ink-3">
+            {info.n_runs} run{info.n_runs === 1 ? '' : 's'} here
+            {info.writable ? '' : ' · not writable'}
+          </p>
+          {info.pinned_by_env ? (
+            <p className="mt-1 text-2xs text-ink-3">
+              Set by VINAKIT_WORKSPACE; unset it to change this here.
+            </p>
+          ) : (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {info.can_browse && (
+                <Button size="sm" disabled={busy} onClick={() => apply({ browse: true })}>
+                  {busy ? 'Waiting…' : 'Browse…'}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setDraft(info.path)
+                  setEditing(true)
+                }}
+              >
+                Type a path
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {error && <p className="mt-1 text-2xs text-danger">{error}</p>}
+    </div>
   )
 }
 

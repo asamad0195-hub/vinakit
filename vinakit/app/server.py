@@ -76,6 +76,7 @@ def create_app(workspace: Optional[Path] = None):
     from .. import variants as variants_mod
     from ..pdbio import load_structure
     from . import desktop
+    from . import settings
     from .jobs import JobManager
 
     root = Path(workspace or default_workspace()).expanduser().resolve()
@@ -100,12 +101,22 @@ def create_app(workspace: Optional[Path] = None):
 
     # -- helpers -----------------------------------------------------------
 
+    def current_root() -> Path:
+        """The results folder in force right now.
+
+        Read from app state on every call rather than captured once: the
+        user can move the results folder while the app is running, and a
+        path checked against the old root would then be refused.
+        """
+        return Path(app.state.workspace)
+
     def safe_path(raw: str) -> Path:
         """Resolve a client-supplied path, refusing anything outside root.
 
         ``resolve()`` follows symlinks, so a link planted inside the
         workspace cannot be used to read elsewhere either.
         """
+        root = current_root()
         candidate = Path(raw).expanduser()
         if not candidate.is_absolute():
             candidate = root / candidate
@@ -118,7 +129,9 @@ def create_app(workspace: Optional[Path] = None):
         return resolved
 
     def run_dir(run_id: str) -> Path:
-        path = safe_path(run_id if os.path.isabs(run_id) else str(root / run_id))
+        path = safe_path(
+            run_id if os.path.isabs(run_id) else str(current_root() / run_id)
+        )
         if not path.is_dir():
             raise HTTPException(status_code=404, detail=f"no run directory {run_id}")
         return path
@@ -130,7 +143,7 @@ def create_app(workspace: Optional[Path] = None):
         return {
             "ok": True,
             "version": _version(),
-            "workspace": str(root),
+            "workspace": str(current_root()),
             # The UI needs this to decide how to hand a file over. In a
             # native window an <a download> navigates instead of saving,
             # which strands the user; there it must ask the server for a
@@ -138,19 +151,142 @@ def create_app(workspace: Optional[Path] = None):
             "desktop": desktop.available(),
         }
 
+    @app.get("/api/workspace")
+    def get_workspace() -> dict[str, Any]:
+        """Where results are being written, and whether that can be changed."""
+        current = current_root()
+        usable = os.access(current, os.W_OK)
+        return {
+            "path": str(current),
+            "writable": usable,
+            "is_default": str(current) == str(Path.home() / "vinakit-runs"),
+            "can_browse": desktop.available(),
+            "pinned_by_env": bool(os.environ.get("VINAKIT_WORKSPACE")),
+            "n_runs": sum(
+                1
+                for entry in current.iterdir()
+                if entry.is_dir() and not entry.name.startswith(".")
+            )
+            if current.is_dir()
+            else 0,
+        }
+
+    @app.post("/api/workspace")
+    def set_workspace(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+        """Move the results folder.
+
+        Existing runs are left where they are: moving gigabytes of output
+        behind a single click is not something to do on the user's behalf.
+        The previous folder can be chosen again to get back to them, and the
+        answer says how many runs the new folder already holds.
+        """
+        if os.environ.get("VINAKIT_WORKSPACE"):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "the results folder is pinned by the VINAKIT_WORKSPACE "
+                    "environment variable; unset it to choose one here"
+                ),
+            )
+
+        if payload.get("browse"):
+            picked = desktop.pick_folder(str(current_root()))
+            if picked is None:
+                return {"cancelled": True, "path": str(current_root())}
+            target = picked
+        else:
+            raw = str(payload.get("path") or "").strip()
+            if not raw:
+                raise HTTPException(status_code=400, detail="give a path to use")
+            target = Path(raw).expanduser()
+
+        try:
+            target = target.resolve()
+            target.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise HTTPException(
+                status_code=400, detail=f"cannot use that folder: {error}"
+            ) from error
+
+        if not os.access(target, os.W_OK):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{target} is not writable",
+            )
+
+        app.state.workspace = target
+        manager.workspace = target
+        stored = settings.save({"workspace": str(target)})
+        return {
+            "cancelled": False,
+            "path": str(target),
+            "remembered": stored,
+            "n_runs": sum(
+                1
+                for entry in target.iterdir()
+                if entry.is_dir() and not entry.name.startswith(".")
+            ),
+        }
+
     @app.post("/api/save")
     def save_file(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        """Save a file somewhere the user picks, via a native dialog.
+        """Write an export to disk.
 
-        Takes either ``path`` (a file already on disk in the workspace) or
-        ``content`` (text the page generated). Reports ``supported: False``
-        when there is no window, so the page can fall back to an ordinary
-        browser download rather than silently doing nothing.
+        Takes either ``path`` (a file already in the workspace) or
+        ``content`` (text or base64 the page generated).
+
+        By default it writes straight into the results folder's ``exports``
+        directory and says where it went. It used to always raise a native
+        save dialog instead, which is modal: the request did not return
+        until someone answered it, and nothing on the page said a dialog was
+        waiting, so an export looked like a button that did nothing. The
+        dialog is now opt-in through ``ask``, for when the user really does
+        want to put the file somewhere else.
         """
-        if not desktop.available():
-            return {"supported": False, "saved": None}
-
         suggested = str(payload.get("name") or "vinakit-export")
+        wants_dialog = bool(payload.get("ask")) and desktop.available()
+
+        if not wants_dialog:
+            target = current_root() / "exports" / Path(suggested).name
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if payload.get("path"):
+                    source = safe_path(str(payload["path"]))
+                    if not source.is_file():
+                        raise HTTPException(
+                            status_code=404, detail=f"no such file: {source}"
+                        )
+                    shutil.copyfile(source, target)
+                elif payload.get("content") is not None:
+                    raw = str(payload["content"])
+                    if payload.get("base64"):
+                        import base64
+
+                        try:
+                            data = base64.b64decode(raw, validate=True)
+                        except Exception as error:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"content is not valid base64: {error}",
+                            ) from error
+                    else:
+                        data = raw.encode("utf-8")
+                    target.write_bytes(data)
+                else:
+                    raise HTTPException(
+                        status_code=400, detail="give a path or content"
+                    )
+            except OSError as error:
+                raise HTTPException(
+                    status_code=500, detail=f"could not write {target}: {error}"
+                ) from error
+            return {
+                "supported": True,
+                "saved": str(target),
+                "cancelled": False,
+                "can_reveal": desktop.available(),
+            }
+
         if payload.get("path"):
             source = safe_path(str(payload["path"]))
             if not source.is_file():
@@ -177,6 +313,7 @@ def create_app(workspace: Optional[Path] = None):
             "supported": True,
             "saved": str(target) if target else None,
             "cancelled": target is None,
+            "can_reveal": True,
         }
 
     @app.post("/api/reveal")
@@ -254,14 +391,14 @@ def create_app(workspace: Optional[Path] = None):
     @app.post("/api/runs/screen")
     def start_screen(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Run the whole pipeline."""
-        args, label, outdir = _screen_args(payload, root)
+        args, label, outdir = _screen_args(payload, current_root())
         job = manager.submit(args, kind="screen", label=label, outdir=outdir)
         return job.as_dict()
 
     @app.post("/api/runs/prep-receptor")
     def start_prep_receptor(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        source = _structure_source(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "receptor")
+        source = _structure_source(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "receptor")
         args = ["prep-receptor", source, "-o", str(outdir), "--non-interactive"]
         args += _common_receptor_args(payload)
         job = manager.submit(args, kind="prep-receptor", label=source, outdir=outdir)
@@ -269,8 +406,8 @@ def create_app(workspace: Optional[Path] = None):
 
     @app.post("/api/runs/prep-ligands")
     def start_prep_ligands(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        ligands = _materialise_ligands(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "ligands")
+        ligands = _materialise_ligands(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "ligands")
         args = ["prep-ligands", str(ligands), "-o", str(outdir), "--non-interactive"]
         if payload.get("ph") is not None:
             args += ["--ph", str(payload["ph"])]
@@ -281,8 +418,8 @@ def create_app(workspace: Optional[Path] = None):
 
     @app.post("/api/runs/box")
     def start_box(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-        source = _structure_source(payload, root)
-        outdir = _new_run_dir(root, payload.get("name") or "box")
+        source = _structure_source(payload, current_root())
+        outdir = _new_run_dir(current_root(), payload.get("name") or "box")
         args = ["box", source, "-o", str(outdir), "--non-interactive"]
         if payload.get("site_ligand"):
             args += ["--site-ligand", str(payload["site_ligand"])]
@@ -486,7 +623,7 @@ def create_app(workspace: Optional[Path] = None):
         elif raw:
             from .. import alphafold as alphafold_mod
 
-            cache = root / "structures"
+            cache = current_root() / "structures"
             cache.mkdir(parents=True, exist_ok=True)
 
             if alphafold_mod.looks_like_alphafold(raw):
@@ -837,7 +974,7 @@ def create_app(workspace: Optional[Path] = None):
     @app.post("/api/upload")
     async def upload(file: UploadFile = File(...)) -> dict[str, Any]:
         """Store an uploaded structure or library inside the workspace."""
-        uploads = root / "uploads"
+        uploads = current_root() / "uploads"
         uploads.mkdir(parents=True, exist_ok=True)
         # Keep the extension (the pipeline dispatches on it) but never trust
         # the rest of the client-supplied name.
@@ -864,7 +1001,9 @@ def create_app(workspace: Optional[Path] = None):
     @app.get("/api/runs")
     def list_runs() -> dict[str, Any]:
         runs: list[dict[str, Any]] = []
-        for entry in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        for entry in sorted(
+            current_root().iterdir(), key=lambda p: p.stat().st_mtime, reverse=True
+        ):
             if not entry.is_dir() or entry.name == "uploads":
                 continue
             runs.append(
@@ -955,11 +1094,11 @@ def create_app(workspace: Optional[Path] = None):
         site = set(payload.get("site_residues") or []) or None
 
         try:
-            structure = load_structure(source, cache_dir=root / ".cache")
+            structure = load_structure(source, cache_dir=current_root() / ".cache")
             results = variants_mod.check_structure(
                 structure,
                 chains=chains,
-                cache_dir=root / ".cache",
+                cache_dir=current_root() / ".cache",
                 site_residues=site,
             )
         except (FileNotFoundError, RuntimeError, ValueError) as exc:
@@ -1674,10 +1813,19 @@ def _parse_vina_conf(path: Path) -> Optional[dict[str, float]]:
 
 
 def default_workspace() -> Path:
-    """Where runs are stored when the user has not chosen somewhere."""
+    """Where runs are stored when the user has not chosen somewhere.
+
+    An explicit environment variable wins, then the folder the user picked
+    in the app on a previous occasion, then a folder in their home.
+    """
+    from . import settings as settings_mod
+
     override = os.environ.get("VINAKIT_WORKSPACE")
     if override:
         return Path(override)
+    chosen = settings_mod.stored_workspace()
+    if chosen is not None:
+        return chosen
     return Path.home() / "vinakit-runs"
 
 
