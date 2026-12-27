@@ -154,6 +154,50 @@ computed exits 3, not 0. An empty contacts table with a successful exit
 code reads as "this compound touches nothing", when the truth is that
 nobody looked.
 
+### Generating a methods paragraph
+
+The run already knows every value a methods section needs. `vinakit
+methods` writes the prose and the citation list from the run's own
+record:
+
+```bash
+vinakit methods run/                            # to stdout
+vinakit methods run/ -o methods.md --format markdown
+```
+
+Two rules make the output trustworthy enough to paste into a manuscript.
+
+**Versions come from that run's log, never from the current
+environment.** A run done with Vina 1.2.5 and described months later on
+a machine that has moved to 1.2.7 still reports 1.2.5. Querying the live
+environment would produce a methods section confidently wrong about the
+software that produced the results — undetectable by a reader, and fatal
+to anyone trying to reproduce the work.
+
+**Nothing is inferred from defaults.** If a value was not recorded it is
+listed under "not recorded by this run" for you to fill in, and the
+command exits 4 so a script can notice. Defaults change between
+versions; a labelled gap is honest and a plausible wrong number is not.
+
+Only tools the run actually used are cited, so a run that never touched
+AlphaFold does not cite AlphaFold and a run with protomer enumeration
+disabled does not cite Dimorphite-DL. A padded citation list claims
+methods that were not used. Database references that are superseded most
+years are marked, and the output says plainly that every reference needs
+checking before submission.
+
+The generator describes what was done, not what it means. There is no
+sentence calling a compound promising, and the caveat about Vina scores
+not being binding free energies is an explicit block you can switch off
+rather than something inserted silently — a methods section is your
+claim, not the tool's.
+
+Two cases it handles that are easy to get wrong: an AlphaFold receptor
+is described as a prediction with its binding-site pLDDT, not as an
+experimental structure, and the UniProt sequence check is **omitted**
+for predicted models, because an AlphaFold model is built from the
+UniProt sequence and "it matched" is a tautology rather than evidence.
+
 ### What the app does not change
 
 It runs the pipeline **non-interactively**. The CLI asks when a choice would

@@ -34,6 +34,10 @@ export const api = {
     request('/api/runs/screen', { method: 'POST', body: JSON.stringify(payload) }),
 
   listRuns: () => request('/api/runs'),
+  methods: (runId, caveat = true) =>
+    request(
+      `/api/runs/${encodeURIComponent(runId)}/methods?caveat=${caveat}`,
+    ),
   results: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/results`),
   poses: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/poses`),
   interactions: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/interactions`),

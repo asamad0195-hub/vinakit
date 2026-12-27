@@ -351,6 +351,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="where downloaded structures and UniProt entries are kept",
     )
 
+    # methods
+    methods_parser = subparsers.add_parser(
+        "methods",
+        help="write a methods paragraph and citation list from a run",
+        description=(
+            "Generate publication-ready Methods prose from what the run "
+            "actually recorded.\n\n"
+            "Software versions come from that run's own log, never from "
+            "the current environment, so describing an old run on an "
+            "upgraded machine still reports the versions that produced "
+            "the results. Values the run did not record are listed as "
+            "gaps for you to fill rather than filled in from today's "
+            "defaults."
+        ),
+    )
+    methods_parser.add_argument(
+        "run", type=Path, help="a finished run directory"
+    )
+    methods_parser.add_argument(
+        "-o", "--out", type=Path, default=None,
+        help="write to this file (default: print to stdout)",
+    )
+    methods_parser.add_argument(
+        "--format", choices=("text", "markdown"), default="text",
+        dest="methods_format", help="output format",
+    )
+    methods_parser.add_argument(
+        "--no-caveat", action="store_true",
+        help="omit the paragraph explaining that Vina scores are not "
+             "binding free energies",
+    )
+
     # export
     export_parser = subparsers.add_parser(
         "export",
@@ -946,6 +978,57 @@ def cmd_figures(args) -> int:
     return 0 if all(r["ok"] for r in results) else 1
 
 
+def cmd_methods(args) -> int:
+    """Write a methods paragraph from a run's own record.
+
+    Exits 4 when the report was produced but something it wanted was not
+    recorded. The text is still written -- a methods section with a
+    labelled gap is more useful than none -- but the exit code lets a
+    script notice that a human has to finish it.
+    """
+    from . import methods as methods_mod
+
+    run_dir = Path(args.run)
+    if not run_dir.is_dir():
+        print(f"{run_dir} is not a directory", file=sys.stderr)
+        return 2
+
+    report = methods_mod.build(run_dir)
+    if not report.paragraphs:
+        print(
+            f"{run_dir} does not look like a finished run: neither "
+            "summary.txt nor config.resolved.yaml could be read, so there "
+            "is nothing to describe.",
+            file=sys.stderr,
+        )
+        return 2
+
+    caveat = not args.no_caveat
+    text = (
+        report.markdown(caveat=caveat)
+        if args.methods_format == "markdown"
+        else report.text(caveat=caveat)
+    )
+
+    if args.out:
+        destination = Path(args.out)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(text)
+        print(f"written: {destination}")
+        print(f"  {len(report.references)} reference(s) cited")
+    else:
+        print(text, end="")
+
+    if report.gaps:
+        print(
+            f"\n{len(report.gaps)} item(s) could not be determined from this "
+            "run and are listed in the output.",
+            file=sys.stderr,
+        )
+        return 4
+    return 0
+
+
 def cmd_export(args) -> int:
     """Join a run's scores to its per-residue contacts.
 
@@ -1145,6 +1228,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "methods":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_methods(args)
     if args.command == "export":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_export(args)

@@ -20,6 +20,136 @@ const DPI_CHOICES = [
   [600, '600 - line art'],
 ]
 
+// The run already knows every value a methods section needs -- which Vina
+// build, which pH, how the box was placed -- so writing one by hand is an
+// hour spent recovering information the tool never lost. Versions come from
+// the run's own log rather than this machine, so describing an old run after
+// an upgrade still reports what actually produced the results.
+function MethodsPanel({ runId }) {
+  const [report, setReport] = useState(null)
+  const [error, setError] = useState('')
+  const [caveat, setCaveat] = useState(true)
+  const [copied, setCopied] = useState(false)
+
+  useEffect(() => {
+    let live = true
+    setReport(null)
+    setError('')
+    api
+      .methods(runId, caveat)
+      .then((data) => live && setReport(data))
+      .catch((exc) => live && setError(exc.message))
+    return () => {
+      live = false
+    }
+  }, [runId, caveat])
+
+  async function copy() {
+    if (!report) return
+    await navigator.clipboard.writeText(report.text)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1800)
+  }
+
+  function download() {
+    if (!report) return
+    const blob = new Blob([report.text], { type: 'text/markdown' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${runId}_methods.md`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  if (error) {
+    return (
+      <Panel title="Methods" subtitle="Generated from what this run recorded">
+        <p className="text-xs text-rose-600">{error}</p>
+      </Panel>
+    )
+  }
+  if (!report) {
+    return (
+      <Panel title="Methods" subtitle="Generated from what this run recorded">
+        <Spinner label="Reading the run…" />
+      </Panel>
+    )
+  }
+
+  return (
+    <Panel
+      title="Methods"
+      subtitle={`${report.references.length} reference${
+        report.references.length === 1 ? '' : 's'
+      }, from this run's own record`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <Button onClick={copy}>{copied ? 'Copied' : 'Copy text'}</Button>
+        <Button variant="ghost" onClick={download}>
+          Download .md
+        </Button>
+        <Checkbox
+          checked={caveat}
+          onChange={() => setCaveat((on) => !on)}
+          label="Include the scoring caveat"
+        />
+      </div>
+
+      <div className="mt-3 max-h-64 overflow-auto rounded-xl border border-line bg-surface-2 p-3">
+        {report.paragraphs.map((paragraph) => (
+          <p
+            key={paragraph.slice(0, 40)}
+            className="mb-2 text-xs leading-relaxed text-ink-1"
+          >
+            {paragraph}
+          </p>
+        ))}
+        {caveat && (
+          <p className="mb-2 text-xs leading-relaxed text-ink-2">
+            {report.caveat}
+          </p>
+        )}
+      </div>
+
+      <div className="mt-3 max-h-40 overflow-auto rounded-xl border border-line bg-surface-2 p-3">
+        <p className="mb-2 text-2xs font-semibold uppercase tracking-wide text-ink-2">
+          References
+        </p>
+        <ol className="list-decimal space-y-1 pl-4">
+          {report.references.map((reference) => (
+            <li key={reference.key} className="text-2xs leading-relaxed text-ink-2">
+              {reference.text}
+              {reference.annual && (
+                <span className="ml-1 text-amber-700">
+                  — check for a newer database issue
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      </div>
+
+      <Note className="mt-2">{report.verify_note}</Note>
+
+      {report.gaps.length > 0 && (
+        <div className="mt-2 rounded-xl border border-amber-300 bg-amber-50 p-3">
+          <p className="text-2xs font-semibold uppercase tracking-wide text-amber-900">
+            Not recorded by this run — fill these in yourself
+          </p>
+          {report.gaps.map((gap) => (
+            <p key={gap} className="mt-1 text-2xs leading-relaxed text-amber-900">
+              {gap}
+            </p>
+          ))}
+        </div>
+      )}
+    </Panel>
+  )
+}
+
 export default function AnalysisPage({ runId }) {
   const [catalogue, setCatalogue] = useState(null)
   const [chosen, setChosen] = useState(() => new Set())
@@ -105,6 +235,7 @@ export default function AnalysisPage({ runId }) {
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 xl:grid-cols-[22rem_minmax(0,1fr)]">
       {/* What to draw */}
       <div className="flex min-h-0 flex-col gap-4">
+        <MethodsPanel runId={runId} />
         <Panel
           title="Figures"
           subtitle={`${chosen.size} of ${available.length} selected`}

@@ -480,6 +480,44 @@ def create_app(workspace: Optional[Path] = None):
             "results": [r.as_dict() for r in records],
         }
 
+    @app.get("/api/runs/{run_id}/methods")
+    def run_methods(
+        run_id: str, fmt: str = "markdown", caveat: bool = True
+    ):
+        """Methods prose and citations derived from the run's own record."""
+        from .. import methods as methods_mod
+
+        directory = run_dir(run_id)
+        report = methods_mod.build(directory)
+        if not report.paragraphs:
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    "This run has no summary or resolved configuration, so "
+                    "there is nothing to describe."
+                ),
+            )
+        return {
+            "text": (
+                report.markdown(caveat=caveat)
+                if fmt == "markdown"
+                else report.text(caveat=caveat)
+            ),
+            "paragraphs": report.paragraphs,
+            "references": [
+                {
+                    "key": r.key,
+                    "text": r.formatted(),
+                    "annual": r.annual,
+                    "software": r.software,
+                }
+                for r in report.references
+            ],
+            "gaps": report.gaps,
+            "verify_note": methods_mod.cit.VERIFY_NOTE,
+            "caveat": methods_mod.SCORE_CAVEAT,
+        }
+
     @app.get("/api/runs/{run_id}/contacts")
     def run_contacts(run_id: str, layout: str = "long"):
         """A run's scores joined to the residues each pose touches.
