@@ -37,7 +37,7 @@ import html
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from .logging_setup import get_logger
 
@@ -296,6 +296,7 @@ def render(
     width: int = 760,
     height: int = 560,
     include_vdw: bool = False,
+    kinds: Optional[Iterable[str]] = None,
     backend_notes: Optional[list[str]] = None,
     theme: str = "dark",
     display_names: Optional[dict[str, str]] = None,
@@ -331,20 +332,38 @@ def render(
         return diagram
 
     # --- which interactions to draw ---------------------------------------
+    # An explicit list of types is authoritative: the caller asked for those
+    # and nothing else, van der Waals included. Without one the standing
+    # rule applies, under which a van der Waals contact is noise unless
+    # asked for, and a proximity mark never is -- it exists only because a
+    # distance cutoff was requested in the first place.
+    allow = {str(k) for k in kinds} if kinds else None
+
+    def _wanted(kind: str) -> bool:
+        if allow is not None:
+            return kind in allow
+        return kind == "proximity" or include_vdw or kind not in NOISY_INTERACTIONS
+
     cleaned: dict[str, list[str]] = {}
     dropped_vdw = 0
-    for label, kinds in by_residue.items():
-        kept = sorted(
-            k
-            for k in kinds
-            if k == "proximity" or include_vdw or k not in NOISY_INTERACTIONS
-        )
+    hidden_by_filter = 0
+    for label, found in by_residue.items():
+        kept = sorted(k for k in found if _wanted(k))
         if not kept:
-            dropped_vdw += 1
+            if allow is None:
+                dropped_vdw += 1
+            else:
+                hidden_by_filter += 1
             continue
         cleaned[label] = kept
 
-    if not cleaned:
+    if not cleaned and allow is not None:
+        diagram.warnings.append(
+            "No residue makes an interaction of the selected types in this "
+            "pose. The filter is hiding every contact, not reporting that "
+            "the pose makes none."
+        )
+    elif not cleaned:
         diagram.warnings.append(
             "No interactions of the drawn types were detected for this pose."
             + (
@@ -379,6 +398,8 @@ def render(
         ligand_name=ligand_name,
         include_vdw=include_vdw,
         dropped_vdw=dropped_vdw,
+        selected_kinds=allow,
+        hidden_by_filter=hidden_by_filter,
         backend_notes=backend_notes or [],
         warnings=diagram.warnings,
     )
@@ -671,6 +692,8 @@ def _caption(
     dropped_vdw: int,
     backend_notes: list[str],
     warnings: list[str],
+    selected_kinds: Optional[set[str]] = None,
+    hidden_by_filter: int = 0,
 ) -> str:
     """The text that must travel with the figure."""
     parts: list[str] = []
@@ -692,12 +715,30 @@ def _caption(
         "Use the 3D view to judge hydrogen-bond geometry or ring stacking."
     )
 
-    if not include_vdw and dropped_vdw:
+    if not include_vdw and dropped_vdw and selected_kinds is None:
         parts.append(
             f"{dropped_vdw} residue(s) making only van der Waals contact are "
             "not drawn, because almost every residue lining a pocket makes "
             "one."
         )
+
+    # A filtered figure that does not say it is filtered reads as a complete
+    # one, and its empty regions read as evidence. The caption travels with
+    # the SVG, so the restriction travels with it too.
+    if selected_kinds is not None:
+        shown = ", ".join(
+            sorted(
+                INTERACTION_STYLE.get(kind, {}).get("label", kind)
+                for kind in selected_kinds
+            )
+        )
+        sentence = f"Only these interaction types are drawn: {shown}."
+        if hidden_by_filter:
+            sentence += (
+                f" {hidden_by_filter} residue(s) contacting the ligand by "
+                "some other type are not shown."
+            )
+        parts.append(sentence)
 
     # If the receptor was read without chemical perception, absence of the
     # perception-dependent interaction types means nothing.

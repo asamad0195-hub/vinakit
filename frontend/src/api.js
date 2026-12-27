@@ -56,11 +56,16 @@ export const api = {
   admetFor: (smiles) =>
     request('/api/admet', { method: 'POST', body: JSON.stringify({ smiles }) }),
   diagram: (runId, ligand, pose, includeVdw, options = {}) => {
-    const { theme = 'dark', width, height, cutoff } = options
+    const { theme = 'dark', width, height, cutoff, kinds } = options
+    // An empty or absent list means "no filter"; the server treats a list
+    // it is given as authoritative, so sending one by accident would blank
+    // the figure.
+    const chosen = Array.isArray(kinds) && kinds.length ? kinds.join(',') : ''
     const extra =
       (width ? `&width=${Math.round(width)}` : '') +
       (height ? `&height=${Math.round(height)}` : '') +
-      (cutoff ? `&cutoff=${cutoff}` : '')
+      (cutoff ? `&cutoff=${cutoff}` : '') +
+      (chosen ? `&kinds=${encodeURIComponent(chosen)}` : '')
     return request(
       `/api/runs/${encodeURIComponent(runId)}/diagram?ligand=${encodeURIComponent(ligand)}` +
         `&pose=${pose}&include_vdw=${includeVdw ? 'true' : 'false'}&theme=${theme}${extra}`,

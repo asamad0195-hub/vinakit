@@ -1146,6 +1146,7 @@ def create_app(workspace: Optional[Path] = None):
         width: int = Query(760),
         height: int = Query(560),
         cutoff: float = Query(0.0),
+        kinds: str = Query(""),
     ):
         """2D interaction diagram for one pose.
 
@@ -1186,12 +1187,24 @@ def create_app(workspace: Optional[Path] = None):
                 # asked to see by distance.
                 by_residue[label] = set(by_residue.get(label, set())) | {"proximity"}
 
+        # Every type present in this pose, counted before any filtering, so
+        # the picker can offer what the pose actually has rather than the
+        # full catalogue of types ProLIF knows how to detect -- a checkbox
+        # for a type with nothing behind it reads as a failed search.
+        available: dict[str, int] = {}
+        for found in by_residue.values():
+            for kind in found:
+                available[kind] = available.get(kind, 0) + 1
+
+        wanted = [part.strip() for part in kinds.split(",") if part.strip()]
+
         rendered = depict_mod.render(
             sdf,
             by_residue,
             ligand_name=ligand,
             display_names=_residue_names(directory),
             include_vdw=include_vdw,
+            kinds=wanted or None,
             theme=theme if theme in depict_mod.THEMES else "dark",
             width=width,
             height=height,
@@ -1203,6 +1216,16 @@ def create_app(workspace: Optional[Path] = None):
         payload = rendered.as_dict()
         payload["cutoff"] = cutoff if cutoff > 0 else None
         payload["nearest"] = near
+        payload["available"] = available
+        payload["kinds"] = wanted or None
+        payload["labels"] = {
+            kind: style.get("label", kind)
+            for kind, style in depict_mod.INTERACTION_STYLE.items()
+        }
+        payload["colours"] = {
+            kind: style.get("colour", "#94a3b8")
+            for kind, style in depict_mod.INTERACTION_STYLE.items()
+        }
         return payload
 
     @app.get("/api/runs/{run_id}/admet")

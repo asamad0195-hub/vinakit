@@ -318,11 +318,50 @@ export default function App() {
  * question a screen raises -- do these compounds occupy the same site, or
  * different ones -- which needs one pose each from several compounds.
  */
-function CompareBar({ ligands, compareNames, setCompareNames, selected }) {
+//: How tall the structure-and-contacts row is. "minimised" hides it, so
+//: the ranked table gets the whole page while a library is being read
+//: through; "tall" gives the figures most of it.
+const VIEW_SIZES = {
+  minimised: 'hidden',
+  normal: 'min-h-[26rem] flex-[1.3]',
+  tall: 'min-h-[44rem] flex-[3]',
+}
+
+const VIEW_SIZE_OPTIONS = [
+  ['minimised', 'Minimised'],
+  ['normal', 'Normal'],
+  ['tall', 'Tall'],
+]
+
+function CompareBar({ ligands, compareNames, setCompareNames, selected, size, setSize }) {
   const [open, setOpen] = useState(false)
   const active = compareNames.length > 0
 
-  if (ligands.length < 2) return null
+  const sizeControl = (
+    <div className="ml-auto flex items-center gap-1">
+      <span className="text-2xs text-ink-2">Illustration</span>
+      {VIEW_SIZE_OPTIONS.map(([key, label]) => (
+        <Button
+          key={key}
+          size="sm"
+          variant={size === key ? 'primary' : 'ghost'}
+          onClick={() => setSize(key)}
+        >
+          {label}
+        </Button>
+      ))}
+    </div>
+  )
+
+  // With one compound there is nothing to compare, but the size control
+  // still has to be reachable.
+  if (ligands.length < 2) {
+    return (
+      <div className="flex shrink-0 items-center rounded-xl border border-line bg-surface-1 px-3 py-2">
+        {sizeControl}
+      </div>
+    )
+  }
 
   return (
     <div className="shrink-0 rounded-xl border border-line bg-surface-1 px-3 py-2">
@@ -348,6 +387,7 @@ function CompareBar({ ligands, compareNames, setCompareNames, selected }) {
             Showing the binding modes of {selected || 'the selected compound'}
           </span>
         )}
+        {sizeControl}
       </div>
 
       {open && (
@@ -643,6 +683,11 @@ function ResultsPage(props) {
   } = props
 
   const [showSummary, setShowSummary] = useState(false)
+  // How much of the page the structure and the 2D map get. The table and
+  // the figures compete for one screen, and which one you want large
+  // depends on whether you are picking a compound or looking at the one
+  // you picked.
+  const [viewSize, setViewSize] = useState('normal')
   // The 2D map already works out which residues the pose touches, so the
   // 3D view borrows them rather than asking the server a second time.
   const [contactResidues, setContactResidues] = useState([])
@@ -664,9 +709,19 @@ function ResultsPage(props) {
         compareNames={compareNames}
         setCompareNames={setCompareNames}
         selected={selected}
+        size={viewSize}
+        setSize={setViewSize}
       />
 
-      <div className="grid min-h-[26rem] flex-[1.3] grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
+      {/* Hidden rather than unmounted: taking the viewer out of the tree
+          would drop the WebGL context, and coming back would re-download
+          and re-parse the receptor and lose the camera. */}
+      <div
+        className={cx(
+          'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]',
+          VIEW_SIZES[viewSize] || VIEW_SIZES.normal,
+        )}
+      >
         <Viewer3D
           receptorPath={receptorPath}
           poses={viewerPoses}
@@ -734,7 +789,10 @@ function ResultsPage(props) {
             {showSummary ? 'Hide report' : 'Show report'}
           </Button>
         }
-        className="min-h-[16rem] flex-1"
+        className={cx(
+          'flex-1',
+          viewSize === 'minimised' ? 'min-h-[24rem]' : 'min-h-[16rem]',
+        )}
       >
         {showSummary ? (
           <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-ink-2">

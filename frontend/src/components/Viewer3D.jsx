@@ -62,6 +62,12 @@ export default function Viewer3D({
   const [style, setStyle] = useState(loadStyle)
   const [showStyle, setShowStyle] = useState(false)
   const [showExport, setShowExport] = useState(false)
+  // Full screen is a CSS change on the same element, not a second viewer
+  // in a modal. Moving the canvas into a portal would unmount it, and the
+  // structure -- megabytes of PDB for a large receptor -- would be
+  // downloaded and re-parsed every time the button was pressed, throwing
+  // away the camera with it.
+  const [expanded, setExpanded] = useState(false)
 
   // The effect below must not depend on array identity.
   //
@@ -166,6 +172,47 @@ export default function Viewer3D({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scene, styleKey])
 
+  // 3Dmol sizes its canvas to the container at creation and does not watch
+  // it afterwards, so a container that changes size leaves the scene drawn
+  // at the old one -- stretched, or with the molecule off to one side.
+  // Watching the element covers every way that happens: full screen, the
+  // page's own size control, a hidden panel coming back, a window resize.
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host || typeof ResizeObserver === 'undefined') return undefined
+    let timer = null
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        try {
+          viewerRef.current?.resize()
+          viewerRef.current?.render()
+        } catch {
+          /* the canvas may be gone mid-teardown */
+        }
+      }, 60)
+    })
+    observer.observe(host)
+    return () => {
+      clearTimeout(timer)
+      observer.disconnect()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!expanded) return undefined
+    function onKey(event) {
+      if (event.key === 'Escape') setExpanded(false)
+    }
+    document.addEventListener('keydown', onKey)
+    const previous = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.body.style.overflow = previous
+    }
+  }, [expanded])
+
   const set = useCallback((patch) => setStyle((s) => ({ ...s, ...patch })), [])
 
   const currentView = () => {
@@ -186,8 +233,16 @@ export default function Viewer3D({
 
   return (
     <div
-      className="relative h-full w-full overflow-hidden rounded-xl border border-line"
-      style={{ background: canvasColour, minHeight: compact ? '16rem' : '22rem' }}
+      className={cx(
+        'overflow-hidden border border-line',
+        expanded
+          ? 'fixed inset-0 z-50 rounded-none'
+          : 'relative h-full w-full rounded-xl',
+      )}
+      style={{
+        background: canvasColour,
+        minHeight: expanded ? undefined : compact ? '16rem' : '22rem',
+      }}
     >
       <div ref={hostRef} className="absolute inset-0" />
 
@@ -244,6 +299,15 @@ export default function Viewer3D({
           {toggle(showStyle, 'Colours', () => setShowStyle((v) => !v))}
           <Button size="sm" variant="ghost" onClick={() => setShowExport(true)}>
             Export image
+          </Button>
+          <span className="mx-0.5 h-4 w-px bg-line" />
+          <Button
+            size="sm"
+            variant={expanded ? 'primary' : 'ghost'}
+            title={expanded ? 'Back to the page (Esc)' : 'Fill the window'}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded ? 'Minimise ⤡' : 'Enlarge ⤢'}
           </Button>
         </div>
       )}
