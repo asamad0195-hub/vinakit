@@ -991,9 +991,27 @@ def _library_entries(directory: Path) -> list[tuple[str, str]]:
             data = yaml.safe_load(config.read_text()) or {}
             raw = data.get("ligands")
             if raw:
-                candidate = Path(str(raw))
-                if candidate.exists():
-                    source = candidate
+                # The resolved config may record a relative path, because
+                # that is what the user typed. Resolving it against this
+                # process's working directory is wrong: the server is
+                # started from wherever the user launched the app, which
+                # has nothing to do with where the run was produced. That
+                # made the ADMET panel work or 404 depending on the
+                # launch directory -- the same run, the same data, a
+                # different answer. Try the run's own directory and its
+                # parent, which is where a library sitting next to the
+                # output directory actually lives.
+                written = Path(str(raw))
+                for candidate in (
+                    written,
+                    directory / written.name,
+                    directory.parent / written.name,
+                    directory / written,
+                    directory.parent / written,
+                ):
+                    if candidate.exists() and candidate.is_file():
+                        source = candidate
+                        break
         except Exception as exc:
             log.debug("could not read resolved config: %s", exc)
 
