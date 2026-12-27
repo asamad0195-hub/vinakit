@@ -351,16 +351,37 @@ export default function Viewer3D({
 }
 
 function Swatch({ label, value, onChange }) {
+  // The typed value is kept locally while it is being edited: committing
+  // every keystroke would send "#f" to the viewer and repaint the scene
+  // black halfway through typing a colour.
+  const [draft, setDraft] = useState(value)
+
+  useEffect(() => setDraft(value), [value])
+
+  function type(next) {
+    setDraft(next)
+    if (/^#[0-9a-fA-F]{6}$/.test(next)) onChange(next)
+  }
+
   return (
-    <label className="flex items-center justify-between gap-3 text-2xs text-ink-1">
-      <span>{label}</span>
+    <div className="flex items-center justify-between gap-2 text-2xs text-ink-1">
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <input
+        type="text"
+        value={draft}
+        spellCheck={false}
+        onChange={(event) => type(event.target.value.trim())}
+        onBlur={() => setDraft(value)}
+        className="w-[4.5rem] rounded border border-line bg-surface-2 px-1.5 py-0.5 text-center font-mono text-2xs text-ink-1 outline-none focus:border-accent"
+      />
       <input
         type="color"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        className="h-6 w-10 cursor-pointer rounded border border-line bg-transparent p-0"
+        aria-label={label}
+        className="h-6 w-8 shrink-0 cursor-pointer rounded border border-line bg-transparent p-0"
       />
-    </label>
+    </div>
   )
 }
 
@@ -397,14 +418,21 @@ const CONTACT_SCHEMES = [
 ]
 
 function StylePanel({ style, set, poseCount, onClose, onReset }) {
+  // The panel holds more rows than a half-height viewer is tall, and the
+  // viewer clips what overflows it. Left to grow, the panel ran off the
+  // top of the canvas and took the protein colour controls with it --
+  // present in the page, and impossible to reach. So it is capped to the
+  // space it has and scrolls, with the header pinned so Done never goes
+  // the same way.
   return (
-    <div className="absolute bottom-16 left-3 z-10 w-64 space-y-3 rounded-xl border border-line bg-surface-0 p-3 shadow-xl">
-      <div className="flex items-center justify-between">
+    <div className="absolute bottom-16 left-3 z-10 flex max-h-[calc(100%-5.5rem)] w-64 flex-col rounded-xl border border-line bg-surface-0 shadow-xl">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2">
         <p className="text-xs font-semibold text-ink-1">Appearance</p>
         <Button size="sm" variant="ghost" onClick={onClose}>
           Done
         </Button>
       </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
 
       <Field label="Protein colouring">
         <Select
@@ -530,6 +558,7 @@ function StylePanel({ style, set, poseCount, onClose, onReset }) {
       <Button size="sm" variant="ghost" className="w-full" onClick={onReset}>
         Reset to defaults
       </Button>
+      </div>
     </div>
   )
 }
