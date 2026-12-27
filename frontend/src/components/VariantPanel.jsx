@@ -27,7 +27,7 @@ export default function VariantPanel({ data, loading, error }) {
     return (
       <div className="space-y-3">
         <Note tone="warn">Not checked — this is not the same as unchanged.</Note>
-        <p className="text-xs leading-relaxed text-slate-400">{data.reason}</p>
+        <p className="text-xs leading-relaxed text-ink-2">{data.reason}</p>
       </div>
     )
   }
@@ -84,8 +84,8 @@ function ChainBlock({ chain }) {
 
   return (
     <section className="space-y-2">
-      <header className="flex items-center justify-between gap-2 border-b border-ink-600/60 pb-1.5">
-        <h3 className="text-2xs font-semibold uppercase tracking-wide text-slate-400">
+      <header className="flex items-center justify-between gap-2 border-b border-line pb-1.5">
+        <h3 className="text-2xs font-semibold uppercase tracking-wide text-ink-2">
           Chain {chain.chain}
         </h3>
         {chain.ok ? (
@@ -98,17 +98,17 @@ function ChainBlock({ chain }) {
       </header>
 
       {!chain.ok ? (
-        <p className="text-2xs leading-relaxed text-slate-500">{chain.error}</p>
+        <p className="text-2xs leading-relaxed text-ink-2">{chain.error}</p>
       ) : (
         <>
           <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-2xs">
-            <dt className="text-slate-500">Reference</dt>
-            <dd className="font-mono text-slate-300">
+            <dt className="text-ink-2">Reference</dt>
+            <dd className="font-mono text-ink-1">
               {chain.accession}
               {chain.entry_name ? ` · ${chain.entry_name}` : ''}
             </dd>
-            <dt className="text-slate-500">Residues compared</dt>
-            <dd className="font-mono text-slate-300">{chain.n_compared}</dd>
+            <dt className="text-ink-2">Residues compared</dt>
+            <dd className="font-mono text-ink-1">{chain.n_compared}</dd>
           </dl>
 
           {chain.is_fusion && (
@@ -119,7 +119,7 @@ function ChainBlock({ chain }) {
           )}
 
           {chain.segments?.length > 1 && (
-            <ul className="space-y-0.5 text-2xs text-slate-500">
+            <ul className="space-y-0.5 text-2xs text-ink-2">
               {chain.segments.map((segment, index) => (
                 <li key={index} className="font-mono">
                   {segment.pdb_begin}–{segment.pdb_end} → {segment.accession}
@@ -138,7 +138,7 @@ function ChainBlock({ chain }) {
           )}
 
           {insertions.length > 0 && (
-            <p className="text-2xs leading-relaxed text-slate-500">
+            <p className="text-2xs leading-relaxed text-ink-2">
               {insertions.length} residue
               {insertions.length === 1 ? '' : 's'} present in the structure but
               not in the reference:{' '}
@@ -151,7 +151,7 @@ function ChainBlock({ chain }) {
           {chain.notes?.map((note, index) => (
             <p
               key={index}
-              className="text-2xs leading-relaxed text-slate-500"
+              className="text-2xs leading-relaxed text-ink-2"
             >
               {note}
             </p>
@@ -169,14 +169,14 @@ function MutationRow({ mutation }) {
         'rounded-lg border px-2.5 py-2',
         mutation.in_binding_site
           ? 'border-bad/40 bg-bad/5'
-          : 'border-ink-600/60 bg-ink-850/40',
+          : 'border-line bg-surface-1',
       )}
     >
       <div className="flex items-center gap-2">
         <span
           className={cx(
             'font-mono text-xs font-semibold',
-            mutation.in_binding_site ? 'text-bad' : 'text-slate-200',
+            mutation.in_binding_site ? 'text-bad' : 'text-ink-1',
           )}
         >
           {mutation.label}
@@ -185,7 +185,7 @@ function MutationRow({ mutation }) {
           <Verdict value="fail">binding site</Verdict>
         )}
         {mutation.declared ? (
-          <span className="text-2xs lowercase text-slate-500">
+          <span className="text-2xs lowercase text-ink-2">
             {mutation.declared}
           </span>
         ) : (
@@ -193,7 +193,7 @@ function MutationRow({ mutation }) {
         )}
       </div>
       {mutation.reference_annotation && (
-        <p className="mt-1 text-2xs leading-relaxed text-slate-400">
+        <p className="mt-1 text-2xs leading-relaxed text-ink-2">
           {mutation.reference_annotation}
         </p>
       )}

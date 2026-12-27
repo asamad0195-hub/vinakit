@@ -10,13 +10,28 @@ import Diagram2D from './components/Diagram2D.jsx'
 import AdmetPanel from './components/AdmetPanel.jsx'
 import DoctorPanel from './components/DoctorPanel.jsx'
 import VariantPanel from './components/VariantPanel.jsx'
+import AnalysisPage from './components/AnalysisPage.jsx'
+import ConvertPanel from './components/ConvertPanel.jsx'
 
-const WORKSPACE_TABS = [
-  ['setup', 'Set up'],
-  ['run', 'Run'],
-  ['results', 'Results'],
-  ['receptor', 'Receptor'],
-  ['environment', 'Environment'],
+/*
+ * One page at a time.
+ *
+ * The previous layout put the setup form, a 3D viewer, the ranked table and
+ * three detail panels on screen together in three columns. Everything was
+ * visible and nothing was prominent, so each pane got a fraction of the
+ * window and none of them were comfortable. These are sequential tasks --
+ * set up, watch, read, draw, export -- so they are now sequential pages,
+ * each with the whole window.
+ */
+
+const PAGES = [
+  ['setup', 'Set up', 'Choose a receptor and a library'],
+  ['run', 'Run', 'Watch the job as it goes'],
+  ['results', 'Results', 'Ranked table, poses and contacts'],
+  ['analysis', 'Analysis', 'Publication figures'],
+  ['export', 'Export', 'Convert poses and receptor to mol2'],
+  ['receptor', 'Receptor check', 'Sequence and variant report'],
+  ['environment', 'Environment', 'Which backends are present'],
 ]
 
 const DETAIL_TABS = [
@@ -26,8 +41,11 @@ const DETAIL_TABS = [
 ]
 
 export default function App() {
-  const [tab, setTab] = useState('setup')
+  const [page, setPage] = useState('setup')
   const [detailTab, setDetailTab] = useState('poses')
+  const [theme, setTheme] = useState(
+    () => localStorage.getItem('vinakit-theme') || 'light',
+  )
   const [job, setJob] = useState(null)
   const [runId, setRunId] = useState(null)
   const [runs, setRuns] = useState([])
@@ -42,6 +60,11 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+    localStorage.setItem('vinakit-theme', theme)
+  }, [theme])
+
   const refreshRuns = useCallback(() => {
     api.listRuns().then((d) => setRuns(d.runs)).catch(() => {})
   }, [])
@@ -55,6 +78,11 @@ export default function App() {
     setLoading(true)
     setError('')
     setRunId(id)
+    // Go to the results page now, not when loading finishes. Opening a run
+    // reads several tables and can take a few seconds; switching pages at
+    // the end of that would drag you off whatever you had navigated to in
+    // the meantime.
+    setPage('results')
     setSelected(null)
     setShownModes([1])
     setVariants(null)
@@ -76,7 +104,6 @@ export default function App() {
         .then(setVariants)
         .catch((exc) => setVariantsError(exc.message))
       if (res?.rows?.length) setSelected(res.rows[0].ligand)
-      setTab('results')
     } catch (exc) {
       setError(exc.message)
     } finally {
@@ -86,7 +113,7 @@ export default function App() {
 
   function startRun(started) {
     setJob(started)
-    setTab('run')
+    setPage('run')
     watchJob(
       started.id,
       (snapshot) => {
@@ -152,7 +179,11 @@ export default function App() {
     const files = structures?.receptor || []
     // The analysis copy carries explicit hydrogens and correct numbering,
     // which is what the residue labels in the diagrams refer to.
-    const order = ['receptor_for_analysis_ordered.pdb', 'receptor_clean.pdb', 'receptor.pdbqt']
+    const order = [
+      'receptor_for_analysis_ordered.pdb',
+      'receptor_clean.pdb',
+      'receptor.pdbqt',
+    ]
     for (const name of order) {
       const found = files.find((f) => f.name === name)
       if (found) return found.path
@@ -160,117 +191,199 @@ export default function App() {
     return files[0]?.path || null
   }, [structures])
 
-  const contactResidues = useMemo(() => {
-    if (!selectedComparison && !selected) return []
-    return []
-  }, [selectedComparison, selected])
-
   return (
-    <div className="flex h-full flex-col bg-ink-900">
-      <Header runs={runs} runId={runId} onOpenRun={openRun} job={job} />
+    <div className="flex h-full flex-col bg-surface-0">
+      <Header
+        runs={runs}
+        runId={runId}
+        onOpenRun={openRun}
+        job={job}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+      />
 
-      <main className="flex min-h-0 flex-1 gap-3 p-3">
-        {/* Left column: what you are doing */}
-        <div className="flex w-[26rem] shrink-0 flex-col gap-3">
-          <nav className="flex gap-1 rounded-xl border border-ink-600/70 bg-ink-850/60 p-1">
-            {WORKSPACE_TABS.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setTab(key)}
-                className={cx(
-                  'flex-1 rounded-lg px-3 py-1.5 text-2xs font-medium transition-colors',
-                  tab === key
-                    ? 'bg-accent/15 text-accent-soft'
-                    : 'text-slate-400 hover:bg-ink-700/50 hover:text-slate-200',
-                )}
-              >
-                {label}
-              </button>
-            ))}
-          </nav>
+      <div className="flex min-h-0 flex-1">
+        <Sidebar page={page} setPage={setPage} runId={runId} running={running} />
 
-          <Panel className="min-h-0 flex-1">
-            {tab === 'setup' && <RunSetup onStarted={startRun} busy={running} />}
-            {tab === 'run' && (
+        <main className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
+          {page === 'setup' && <RunSetup onStarted={startRun} busy={running} />}
+
+          {page === 'run' && (
+            <Panel
+              title="Job"
+              subtitle={job ? `${job.label} · ${job.status}` : 'Nothing running'}
+              className="min-h-0 flex-1"
+            >
               <JobConsole
                 job={job}
                 onCancel={(id) => api.cancelJob(id).catch((e) => setError(e.message))}
               />
-            )}
-            {tab === 'results' && (
-              <ResultsSummary
-                results={results}
-                runId={runId}
-                loading={loading}
-                error={error}
-              />
-            )}
-            {tab === 'receptor' && (
-              <VariantPanel
-                data={variants}
-                loading={loading}
-                error={variantsError}
-              />
-            )}
-            {tab === 'environment' && <DoctorPanel />}
-          </Panel>
-        </div>
+            </Panel>
+          )}
 
-        {/* Centre: the structure */}
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
-          <div className="min-h-0 flex-1">
-            <Viewer3D
+          {page === 'results' && (
+            <ResultsPage
+              runId={runId}
+              results={results}
+              loading={loading}
+              error={error}
+              selected={selected}
+              onSelect={(name) => {
+                setSelected(name)
+                setShownModes([1])
+              }}
+              admetByName={admetByName}
               receptorPath={receptorPath}
-              poses={viewerPoses}
-              crystalPath={structures?.crystal_ligand?.path}
-              box={structures?.box}
-              highlightResidues={contactResidues}
+              viewerPoses={viewerPoses}
+              structures={structures}
+              detailTab={detailTab}
+              setDetailTab={setDetailTab}
+              selectedPoses={selectedPoses}
+              selectedComparison={selectedComparison}
+              selectedProfile={selectedProfile}
+              admet={admet}
+              shownModes={shownModes}
+              setShownModes={setShownModes}
             />
-          </div>
+          )}
 
-          <Panel
-            className="h-[42%] min-h-[16rem]"
-            title="Ranked compounds"
-            subtitle={
-              runId
-                ? `${results?.rows?.length ?? 0} docked states · ${runId}`
-                : 'No run open'
-            }
-          >
-            {results?.rows ? (
-              <ResultsTable
-                rows={results.rows}
-                columns={results.columns}
-                selected={selected}
-                onSelect={(name) => {
-                  setSelected(name)
-                  setShownModes([1])
-                }}
-                admetByName={admetByName}
-              />
-            ) : (
-              <Empty title="Nothing docked yet" icon="▤">
-                Start a run from the Set up tab, or open a previous run from the
-                menu at the top right.
-              </Empty>
+          {page === 'analysis' && <AnalysisPage runId={runId} />}
+          {page === 'export' && <ConvertPanel runId={runId} />}
+
+          {page === 'receptor' && (
+            <Panel title="Receptor check" className="min-h-0 flex-1">
+              <VariantPanel data={variants} loading={loading} error={variantsError} />
+            </Panel>
+          )}
+
+          {page === 'environment' && (
+            <Panel title="Environment" className="min-h-0 flex-1">
+              <DoctorPanel />
+            </Panel>
+          )}
+        </main>
+      </div>
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+
+function Sidebar({ page, setPage, runId, running }) {
+  // Pages that read a finished run are disabled until one is open, with the
+  // reason given, rather than offered and then found empty.
+  const needsRun = new Set(['results', 'analysis', 'export', 'receptor'])
+
+  return (
+    <nav className="w-56 shrink-0 overflow-auto border-r border-line bg-surface-1 p-2">
+      {PAGES.map(([key, label, hint]) => {
+        const blocked = needsRun.has(key) && !runId
+        const active = page === key
+        return (
+          <button
+            key={key}
+            type="button"
+            disabled={blocked}
+            onClick={() => setPage(key)}
+            title={blocked ? 'Open a run first' : hint}
+            className={cx(
+              'mb-0.5 block w-full rounded-lg px-3 py-2 text-left transition',
+              active
+                ? 'bg-accent-wash'
+                : blocked
+                  ? 'cursor-not-allowed opacity-45'
+                  : 'hover:bg-surface-2',
             )}
-          </Panel>
-        </div>
+          >
+            <span
+              className={cx(
+                'flex items-center gap-1.5 text-xs font-semibold',
+                active ? 'text-accent-strong' : 'text-ink-1',
+              )}
+            >
+              {label}
+              {key === 'run' && running && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+              )}
+            </span>
+            <span className="mt-0.5 block text-2xs leading-snug text-ink-2">
+              {hint}
+            </span>
+          </button>
+        )
+      })}
+    </nav>
+  )
+}
 
-        {/* Right: the selected compound */}
-        <div className="flex w-[26rem] shrink-0 flex-col gap-3">
-          <nav className="flex gap-1 rounded-xl border border-ink-600/70 bg-ink-850/60 p-1">
+function ResultsPage(props) {
+  const {
+    runId, results, loading, error, selected, onSelect, admetByName,
+    receptorPath, viewerPoses, structures, detailTab, setDetailTab,
+    selectedPoses, selectedComparison, selectedProfile, admet,
+    shownModes, setShownModes,
+  } = props
+
+  const [showSummary, setShowSummary] = useState(false)
+
+  if (loading) return <Spinner label="Opening run" />
+  if (error) return <Note tone="bad">{error}</Note>
+  if (!runId || !results) {
+    return (
+      <Empty title="No run open" icon="▤">
+        Finish a run, or open an earlier one from the menu at the top right.
+      </Empty>
+    )
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      <Panel
+        title="Ranked compounds"
+        subtitle={`${results.rows?.length ?? 0} docked states · ${runId}`}
+        actions={
+          <Button size="sm" onClick={() => setShowSummary((v) => !v)}>
+            {showSummary ? 'Hide report' : 'Show report'}
+          </Button>
+        }
+        className="min-h-[18rem] flex-[1.1]"
+      >
+        {showSummary ? (
+          <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-ink-2">
+            {results.summary || 'No summary was written for this run.'}
+          </pre>
+        ) : (
+          <ResultsTable
+            rows={results.rows}
+            columns={results.columns}
+            selected={selected}
+            onSelect={onSelect}
+            admetByName={admetByName}
+          />
+        )}
+      </Panel>
+
+      <div className="grid min-h-[22rem] flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <Viewer3D
+          receptorPath={receptorPath}
+          poses={viewerPoses}
+          crystalPath={structures?.crystal_ligand?.path}
+          box={structures?.box}
+          highlightResidues={[]}
+        />
+
+        <div className="flex min-h-0 flex-col gap-2">
+          <nav className="flex gap-1 rounded-xl border border-line bg-surface-1 p-1">
             {DETAIL_TABS.map(([key, label]) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setDetailTab(key)}
                 className={cx(
-                  'flex-1 rounded-lg px-3 py-1.5 text-2xs font-medium transition-colors',
+                  'flex-1 rounded-lg px-2 py-1.5 text-2xs font-medium transition',
                   detailTab === key
-                    ? 'bg-accent/15 text-accent-soft'
-                    : 'text-slate-400 hover:bg-ink-700/50 hover:text-slate-200',
+                    ? 'bg-accent-wash text-accent-strong'
+                    : 'text-ink-2 hover:bg-surface-2 hover:text-ink-1',
                 )}
               >
                 {label}
@@ -309,7 +422,7 @@ export default function App() {
             )}
           </Panel>
         </div>
-      </main>
+      </div>
     </div>
   )
 }
@@ -328,22 +441,20 @@ function normalise(name) {
     .replace(/[^a-z0-9]+/g, '')
 }
 
-function Header({ runs, runId, onOpenRun, job }) {
+function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme }) {
   const [open, setOpen] = useState(false)
   return (
-    <header className="flex shrink-0 items-center justify-between gap-4 border-b border-ink-600/60 px-4 py-2.5">
+    <header className="flex shrink-0 items-center justify-between gap-4 border-b border-line bg-surface-1 px-4 py-2.5">
       <div className="flex items-baseline gap-3">
-        <h1 className="font-mono text-sm font-semibold tracking-tight text-slate-100">
+        <h1 className="font-mono text-sm font-semibold tracking-tight text-ink-1">
           vinakit
         </h1>
-        <span className="text-2xs text-slate-500">
-          AutoDock Vina workflow
-        </span>
+        <span className="text-2xs text-ink-2">AutoDock Vina workflow</span>
       </div>
 
       <div className="flex items-center gap-3">
         {job && (
-          <span className="flex items-center gap-1.5 text-2xs text-slate-400">
+          <span className="flex items-center gap-1.5 text-2xs text-ink-2">
             <span
               className={cx(
                 'h-1.5 w-1.5 rounded-full',
@@ -353,20 +464,31 @@ function Header({ runs, runId, onOpenRun, job }) {
                     ? 'bg-good'
                     : job.status === 'failed'
                       ? 'bg-bad'
-                      : 'bg-slate-500',
+                      : 'bg-ink-3',
               )}
             />
             {job.label} · {job.status}
           </span>
         )}
+
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Switch to light' : 'Switch to dark'}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+        >
+          {theme === 'dark' ? '☀ Light' : '☽ Dark'}
+        </Button>
+
         <div className="relative">
           <Button onClick={() => setOpen((v) => !v)}>
             {runId ? <span className="font-mono">{runId}</span> : 'Open a run'} ▾
           </Button>
           {open && (
-            <div className="absolute right-0 z-50 mt-1 max-h-80 w-80 overflow-auto rounded-xl border border-ink-600 bg-ink-800 p-1 shadow-xl">
+            <div className="absolute right-0 z-50 mt-1 max-h-80 w-80 overflow-auto rounded-xl border border-line bg-surface-1 p-1 shadow-xl">
               {runs.length === 0 && (
-                <p className="px-3 py-3 text-2xs text-slate-500">No runs yet.</p>
+                <p className="px-3 py-3 text-xs text-ink-2">No runs yet.</p>
               )}
               {runs.map((run) => (
                 <button
@@ -376,15 +498,15 @@ function Header({ runs, runId, onOpenRun, job }) {
                     setOpen(false)
                     onOpenRun(run.id)
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-ink-700"
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-surface-2"
                 >
-                  <span className="truncate font-mono text-2xs text-slate-200">
+                  <span className="truncate font-mono text-2xs text-ink-1">
                     {run.id}
                   </span>
                   {run.has_results ? (
                     <Verdict value="pass">results</Verdict>
                   ) : (
-                    <span className="text-2xs text-slate-600">incomplete</span>
+                    <span className="text-2xs text-ink-3">incomplete</span>
                   )}
                 </button>
               ))}
@@ -393,28 +515,5 @@ function Header({ runs, runId, onOpenRun, job }) {
         </div>
       </div>
     </header>
-  )
-}
-
-function ResultsSummary({ results, runId, loading, error }) {
-  if (loading) return <Spinner label="Opening run" />
-  if (error) return <Note tone="bad">{error}</Note>
-  if (!results) {
-    return (
-      <Empty title="No run open" icon="▤">
-        Finish a run, or open an earlier one, to read its report here.
-      </Empty>
-    )
-  }
-  return (
-    <div className="space-y-3">
-      <Note tone="info">
-        This report is also written to <span className="font-mono">summary.txt</span> in
-        the run directory, together with the exact configuration used.
-      </Note>
-      <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-slate-400">
-        {results.summary || 'No summary was written for this run.'}
-      </pre>
-    </div>
   )
 }

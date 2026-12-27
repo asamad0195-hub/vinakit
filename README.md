@@ -25,9 +25,17 @@ science: it starts the CLI as a subprocess and reads what the run writes to
 disk, so the run directory stays the record and anything the app shows can
 be reproduced from a terminal.
 
-- **Set up a run.** A PDB identifier or your own structure, a library typed
-  in or loaded from `.smi`/`.sdf`, and the few settings that change the
-  result.
+The window is organised as one page per task — set up, run, results,
+analysis, export — rather than showing all of them at once. Each page gets
+the whole window, and the theme is light by default with a dark mode on the
+toggle in the header.
+
+- **Set up a run.** Fetch a PDB entry and *look at it first*: title,
+  resolution, method, chains, waters and every bound ligand, with
+  crystallisation additives flagged as such, so the binding site is chosen
+  from what the entry contains rather than from memory. Or upload your own
+  structure. Then a library typed in or loaded from `.smi`/`.sdf`, and the
+  few settings that change the result.
 - **Watch it work.** Every automatic choice the pipeline makes is lifted
   out of the log as it happens, alongside the validation checks and live
   docking progress. A run can be stopped mid-dock.
@@ -46,6 +54,15 @@ be reproduced from a terminal.
   Vina cannot separate, instead of implying an order it cannot support.
 - **Profile the compounds.** Descriptors, published drug-likeness rules and
   structural alerts, each labelled as what it is.
+- **Draw publication figures.** Nine figures from the run's own tables —
+  score distribution, top-ranked bars, score against heavy-atom count with
+  its Pearson *r*, ligand efficiency, binding-mode spread, property panels,
+  interaction heatmap, contacted residues and interaction composition.
+  Choose any combination and a format: SVG, PDF or EPS as vector, PNG or
+  TIFF at 150/300/600 dpi. Each figure carries its caveat printed on the
+  figure itself, so the caution travels with the file into the manuscript.
+- **Export to SYBYL mol2.** Poses, prepared ligands or the receptor, with
+  the bond-order route reported per file (see below).
 
 Install: [`docs/INSTALL.md`](docs/INSTALL.md). The short version is
 `conda env create -f environment.yml`, then
@@ -254,7 +271,61 @@ more important finding, since a screen depends entirely on ranking.
 | `prep-ligands` | 2D SDF/SMILES → 3D → PDBQT |
 | `dock` | Dock a prepared library against a prepared receptor |
 | `screen` | The whole pipeline |
+| `convert` | Structures → SYBYL mol2 |
+| `figures` | Publication figures from a finished run |
 | `app` | Open the desktop application |
+
+---
+
+## SYBYL mol2 export
+
+```bash
+vinakit convert run1/docked/*.pdbqt -o run1/mol2
+vinakit convert run1/receptor/receptor_h.pdb --charges gasteiger
+```
+
+mol2 is what SYBYL, MOE, FlexX and GOLD expect, so poses regularly have to
+leave in that format. The conversion is not a format rename, and the naive
+route loses chemistry twice over:
+
+- **PDBQT states no bonds.** Converting a pose straight to mol2 makes Open
+  Babel re-perceive every bond from interatomic distance, so bond orders —
+  and therefore the SYBYL atom types, which are the entire point of the
+  format — are a guess.
+- **PDBQT has merged non-polar hydrogens away.** Nothing in a direct
+  conversion puts them back. On the bundled example, erlotinib comes out of
+  `obabel pose.pdbqt -O pose.mol2` with **30 atoms**; the same pose has
+  **52** once its hydrogens are restored. A mol2 missing 22 hydrogens
+  misbehaves in anything that types atoms by their hydrogen count, and it
+  does so quietly.
+
+So where Meeko recorded the input SMILES when the ligand was prepared, the
+molecule is rebuilt from it and the docked coordinates are laid onto it;
+Open Babel is then asked to write mol2 from a structure whose bonds are
+explicit, which is the case where its typing is reliable. Every file
+reports which route it took — `template`, `explicit` or `perceived` — and
+`--strict` refuses rather than write a file whose types cannot be trusted.
+The command exits 1 if any file had its bonds guessed, so a pipeline can
+act on it.
+
+---
+
+## Figures
+
+```bash
+vinakit figures run1 --list
+vinakit figures run1 --format pdf
+vinakit figures run1 -f affinity_vs_size -f interaction_heatmap --format png --dpi 600
+```
+
+Drawn with Matplotlib from the run's own CSVs: vector output keeps its text
+selectable (`svg.fonttype: none`, TrueType in PDF, so the files stay
+editable in Illustrator or Inkscape). Nothing is smoothed, interpolated or
+simulated — the figures plot the rows that are there.
+
+`affinity_vs_size` is the one worth drawing first on any new target: it is
+the same size-bias check that the enrichment benchmark below reports, run
+against your own library.
 
 ---
 

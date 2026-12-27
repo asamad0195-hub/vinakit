@@ -8,6 +8,22 @@ import { Button, Empty, Spinner, cx } from './ui.jsx'
 const CRYSTAL_COLOUR = '#f5b547'
 const POSE_COLOURS = ['#4cc9d9', '#a78bfa', '#34d399', '#fb7185', '#fbbf24', '#60a5fa']
 
+// The 3D canvas stays dark in both themes, as molecular viewers normally
+// do: the pose colours above are chosen to separate against a dark field
+// and would fall to about 2:1 on a light one. What changes is the hue --
+// a neutral near-black rather than the saturated navy used before, which
+// tinted every structure drawn on it.
+const CANVAS = '#16181c'
+
+function viewerBackground() {
+  return CANVAS
+}
+
+// Residue labels sit on the canvas, not on a themed surface.
+function labelColours() {
+  return { fontColor: '#e9ecf0', backgroundColor: '#24282e' }
+}
+
 /**
  * Interactive 3D view of the pocket.
  *
@@ -37,7 +53,11 @@ export default function Viewer3D({
   useEffect(() => {
     if (!hostRef.current || viewerRef.current) return
     viewerRef.current = $3Dmol.createViewer(hostRef.current, {
-      backgroundColor: '#070b14',
+      // A neutral canvas, following the app's theme. The old fixed value
+      // was the same saturated navy as the rest of the interface, which
+      // tinted every structure and left the overlay labels sitting on a
+      // colour rather than on a surface.
+      backgroundColor: viewerBackground(),
       antialias: true,
     })
     return () => {
@@ -96,9 +116,8 @@ export default function Viewer3D({
               {
                 font: 'IBM Plex Mono',
                 fontSize: 10,
-                fontColor: '#cbd5e1',
-                backgroundColor: '#0a1020',
-                backgroundOpacity: 0.75,
+                ...labelColours(),
+                backgroundOpacity: 0.8,
                 showBackground: true,
               },
             )
@@ -207,7 +226,7 @@ export default function Viewer3D({
   )
 
   return (
-    <div className="relative h-full min-h-[22rem] w-full overflow-hidden rounded-xl border border-ink-600/70 bg-ink-900">
+    <div className="relative h-full min-h-[22rem] w-full overflow-hidden rounded-xl border border-line bg-[#16181c]">
       <div ref={hostRef} className="absolute inset-0" />
 
       {!receptorPath && (
@@ -219,18 +238,18 @@ export default function Viewer3D({
       )}
 
       {status === 'loading' && (
-        <div className="absolute left-3 top-3 rounded-lg bg-ink-850/90 px-3 py-2">
+        <div className="absolute left-3 top-3 rounded-lg bg-surface-1 px-3 py-2">
           <Spinner label="Loading structure" />
         </div>
       )}
       {status === 'error' && (
-        <div className="absolute left-3 top-3 max-w-sm rounded-lg border border-bad/40 bg-ink-850/95 px-3 py-2 text-2xs text-bad">
+        <div className="absolute left-3 top-3 max-w-sm rounded-lg border border-bad/40 bg-surface-1 px-3 py-2 text-2xs text-bad">
           {error}
         </div>
       )}
 
       {receptorPath && (
-        <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-ink-600/70 bg-ink-850/90 p-1.5 backdrop-blur">
+        <div className="absolute bottom-3 left-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-surface-1 p-1.5 backdrop-blur">
           {toggle(style === 'cartoon', 'Cartoon', () =>
             setStyle(style === 'cartoon' ? 'hidden' : 'cartoon'),
           )}
@@ -241,7 +260,7 @@ export default function Viewer3D({
       )}
 
       {(poses.length > 0 || (crystalPath && showCrystal)) && (
-        <div className="absolute right-3 top-3 space-y-1 rounded-xl border border-ink-600/70 bg-ink-850/90 px-3 py-2 backdrop-blur">
+        <div className="absolute right-3 top-3 space-y-1 rounded-xl border border-line bg-surface-1 px-3 py-2 backdrop-blur">
           {poses.map((pose, index) => (
             <LegendRow
               key={pose.path}
@@ -260,7 +279,7 @@ export default function Viewer3D({
 
 function LegendRow({ colour, label, dashed }) {
   return (
-    <div className="flex items-center gap-2 text-2xs text-slate-300">
+    <div className="flex items-center gap-2 text-2xs text-ink-1">
       <span
         className={cx('h-0.5 w-5 rounded-full')}
         style={{

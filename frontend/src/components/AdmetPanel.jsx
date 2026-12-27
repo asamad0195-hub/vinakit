@@ -74,14 +74,14 @@ export default function AdmetPanel({ profile, caveats = [] }) {
       </Section>
 
       <Section title="Descriptors">
-        <dl className="divide-y divide-ink-700/60 overflow-hidden rounded-xl border border-ink-600/70">
+        <dl className="divide-y divide-line overflow-hidden rounded-xl border border-line">
           {DESCRIPTOR_ROWS.filter(([key]) => d[key] !== undefined && d[key] !== null).map(
             ([key, label, unit]) => (
               <div key={key} className="flex items-baseline justify-between gap-4 px-3 py-1.5">
-                <dt className="text-xs text-slate-400">{label}</dt>
-                <dd className="tnum font-mono text-xs font-medium text-slate-100">
+                <dt className="text-xs text-ink-2">{label}</dt>
+                <dd className="tnum font-mono text-xs font-medium text-ink-1">
                   {d[key]}
-                  {unit && <span className="ml-1 text-slate-500">{unit}</span>}
+                  {unit && <span className="ml-1 text-ink-2">{unit}</span>}
                 </dd>
               </div>
             ),
@@ -94,11 +94,11 @@ export default function AdmetPanel({ profile, caveats = [] }) {
           {RULE_ROWS.filter(([key]) => r[key]).map(([key, label]) => (
             <div
               key={key}
-              className="flex items-start justify-between gap-3 rounded-lg border border-ink-600/60 bg-ink-900/40 px-3 py-2"
+              className="flex items-start justify-between gap-3 rounded-lg border border-line bg-surface-2 px-3 py-2"
             >
               <div className="min-w-0">
-                <p className="text-xs font-medium text-slate-200">{label}</p>
-                <p className="mt-0.5 text-2xs leading-relaxed text-slate-500">
+                <p className="text-xs font-medium text-ink-1">{label}</p>
+                <p className="mt-0.5 text-2xs leading-relaxed text-ink-2">
                   {r[key].detail}
                 </p>
               </div>
@@ -112,7 +112,7 @@ export default function AdmetPanel({ profile, caveats = [] }) {
 
       <Section title={`Structural alerts (${alerts.length})`}>
         {alerts.length === 0 ? (
-          <p className="text-2xs text-slate-500">
+          <p className="text-2xs text-ink-2">
             No PAINS, BRENK or NIH substructure matched.
           </p>
         ) : (
@@ -124,7 +124,7 @@ export default function AdmetPanel({ profile, caveats = [] }) {
                   className="rounded-lg border border-warn/25 bg-warn/5 px-3 py-1.5"
                 >
                   <p className="text-2xs font-medium text-warn/90">{alert.description}</p>
-                  <p className="text-2xs text-slate-500">{alert.catalog}</p>
+                  <p className="text-2xs text-ink-2">{alert.catalog}</p>
                 </div>
               ))}
             </div>
@@ -141,7 +141,7 @@ export default function AdmetPanel({ profile, caveats = [] }) {
         <Section title="What this does not establish">
           <ul className="space-y-1.5">
             {profile.caveats.map((caveat) => (
-              <li key={caveat} className="text-2xs leading-relaxed text-slate-500">
+              <li key={caveat} className="text-2xs leading-relaxed text-ink-2">
                 • {caveat}
               </li>
             ))}
@@ -155,7 +155,7 @@ export default function AdmetPanel({ profile, caveats = [] }) {
 function Section({ title, children }) {
   return (
     <section>
-      <h3 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-slate-400">
+      <h3 className="mb-2 text-2xs font-semibold uppercase tracking-wider text-ink-2">
         {title}
       </h3>
       {children}
@@ -173,17 +173,17 @@ function RegionCard({ label, value, borderline, detail }) {
           ? 'border-warn/40 bg-warn/5'
           : positive
             ? 'border-good/30 bg-good/5'
-            : 'border-ink-600/60 bg-ink-900/40',
+            : 'border-line bg-surface-2',
       )}
       title={detail}
     >
-      <p className="text-2xs font-semibold uppercase tracking-wider text-slate-400">
+      <p className="text-2xs font-semibold uppercase tracking-wider text-ink-2">
         {label}
       </p>
       <p
         className={cx(
           'mt-1 font-mono text-lg font-semibold',
-          borderline ? 'text-warn' : positive ? 'text-good' : 'text-slate-300',
+          borderline ? 'text-warn' : positive ? 'text-good' : 'text-ink-1',
         )}
       >
         {borderline ? 'undetermined' : (value ?? '—')}

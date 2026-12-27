@@ -105,9 +105,9 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Filter by name"
-          className="w-56 rounded-lg border border-ink-600 bg-ink-900/80 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-600 focus:border-accent/60 focus:outline-none"
+          className="w-56 rounded-lg border border-line bg-surface-2 px-3 py-1.5 text-xs text-ink-1 placeholder:text-ink-3 focus:border-accent/60 focus:outline-none"
         />
-        <span className="text-2xs text-slate-500">
+        <span className="text-2xs text-ink-2">
           {sorted.length} of {rows.length} compounds
         </span>
       </div>
@@ -120,9 +120,9 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
         </Note>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-ink-600/70">
+      <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line">
         <table className="w-full border-collapse text-xs">
-          <thead className="sticky top-0 z-10 bg-ink-800">
+          <thead className="sticky top-0 z-10 bg-surface-1">
             <tr>
               {visible.map((key) => {
                 const meta = headerFor(key)
@@ -138,21 +138,21 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
                       }
                     }}
                     className={cx(
-                      'cursor-pointer select-none whitespace-nowrap border-b border-ink-600 px-3 py-2',
-                      'font-semibold text-slate-300 hover:text-accent-soft',
+                      'cursor-pointer select-none whitespace-nowrap border-b border-line px-3 py-2',
+                      'font-semibold text-ink-1 hover:text-accent-strong',
                       meta.align === 'right' ? 'text-right' : 'text-left',
                       meta.width,
                     )}
                   >
                     <span className="inline-flex items-center gap-1">
                       {meta.label}
-                      {meta.help && <span className="text-slate-600">ⓘ</span>}
+                      {meta.help && <span className="text-ink-3">ⓘ</span>}
                       {sortKey === key && (
                         <span className="text-accent">{ascending ? '▲' : '▼'}</span>
                       )}
                     </span>
                     {meta.unit && (
-                      <span className="block text-2xs font-normal text-slate-500">
+                      <span className="block text-2xs font-normal text-ink-2">
                         {meta.unit}
                       </span>
                     )}
@@ -160,7 +160,7 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
                 )
               })}
               {admetByName && (
-                <th className="border-b border-ink-600 px-3 py-2 text-left font-semibold text-slate-300">
+                <th className="border-b border-line px-3 py-2 text-left font-semibold text-ink-1">
                   Flags
                 </th>
               )}
@@ -176,8 +176,8 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
                   key={`${name}-${index}`}
                   onClick={() => onSelect?.(name)}
                   className={cx(
-                    'cursor-pointer border-b border-ink-700/50 transition-colors',
-                    isSelected ? 'bg-accent/10' : 'hover:bg-ink-700/40',
+                    'cursor-pointer border-b border-line transition-colors',
+                    isSelected ? 'bg-accent/10' : 'hover:bg-surface-2',
                   )}
                 >
                   {visible.map((key) => {
@@ -190,9 +190,9 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
                           'whitespace-nowrap px-3 py-2',
                           meta.align === 'right' ? 'tnum text-right' : 'text-left',
                           key === 'ligand'
-                            ? 'font-medium text-slate-100'
-                            : 'text-slate-300',
-                          meta.emphasis && 'font-mono font-semibold text-accent-soft',
+                            ? 'font-medium text-ink-1'
+                            : 'text-ink-1',
+                          meta.emphasis && 'font-mono font-semibold text-accent-strong',
                         )}
                       >
                         {formatCell(value)}
@@ -215,7 +215,7 @@ export default function ResultsTable({ rows, columns, onSelect, selected, admetB
 }
 
 function formatCell(value) {
-  if (value === null || value === undefined || value === '') return <span className="text-slate-600">—</span>
+  if (value === null || value === undefined || value === '') return <span className="text-ink-3">—</span>
   if (typeof value === 'number') {
     return Number.isInteger(value) ? value : value.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
   }
@@ -224,7 +224,7 @@ function formatCell(value) {
 }
 
 function AdmetFlags({ profile }) {
-  if (!profile || !profile.ok) return <span className="text-slate-600">—</span>
+  if (!profile || !profile.ok) return <span className="text-ink-3">—</span>
   const flags = []
   const lip = profile.rules?.lipinski
   if (lip && !lip.passed) flags.push(['warn', `Ro5 ×${lip.n_violations}`])
