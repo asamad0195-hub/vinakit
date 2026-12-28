@@ -49,6 +49,30 @@ class Citation:
 
 
 REGISTRY: dict[str, Citation] = {
+    "admet_ai": Citation(
+        "admet_ai",
+        "Swanson K, Walther P, Leitz J, Mukherjee S, Wu JC, Shivnaraine RV, "
+        "Zou J. ADMET-AI: a machine learning ADMET platform for evaluation "
+        "of large-scale chemical libraries. Bioinformatics. "
+        "2024;40(7):btae416.",
+        "10.1093/bioinformatics/btae416",
+    ),
+    "tdc": Citation(
+        "tdc",
+        "Huang K, Fu T, Gao W, Zhao Y, Roohani Y, Leskovec J, Coley CW, "
+        "Xiao C, Sun J, Zitnik M. Therapeutics Data Commons: Machine "
+        "Learning Datasets and Tasks for Drug Discovery and Development. "
+        "Proc Neural Inf Process Syst Track Datasets Benchmarks. 2021.",
+        "",
+    ),
+    "chemprop": Citation(
+        "chemprop",
+        "Heid E, Greenman KP, Chung Y, Li SC, Graff DE, Vermeire FH, Wu H, "
+        "Green WH, McGill CJ. Chemprop: A Machine Learning Package for "
+        "Chemical Property Prediction. J Chem Inf Model. "
+        "2024;64(1):9-17.",
+        "10.1021/acs.jcim.3c01250",
+    ),
     "vina12": Citation(
         "vina12",
         "Eberhardt J, Santos-Martins D, Tillack AF, Forli S. AutoDock Vina "

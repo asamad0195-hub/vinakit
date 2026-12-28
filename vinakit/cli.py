@@ -251,6 +251,12 @@ def _add_validation_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+_ADMET_ML_CATEGORIES = (
+    "absorption", "distribution", "metabolism", "excretion",
+    "toxicity", "tox21",
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="vinakit",
@@ -410,6 +416,47 @@ def build_parser() -> argparse.ArgumentParser:
     variants_parser.add_argument(
         "--cache-dir", type=Path, default=None,
         help="where downloaded structures and UniProt entries are kept",
+    )
+
+    # admet-ml
+    admet_ml_parser = subparsers.add_parser(
+        "admet-ml",
+        help="predicted ADMET endpoints for compounds, including DILI",
+        description=(
+            "Predict ADMET endpoints with ADMET-AI.\n\n"
+            "Everything this reports is a MODEL PREDICTION, not a "
+            "measurement, and it is kept separate from `vinakit admet` for "
+            "that reason: that command calculates descriptors and applies "
+            "published rule sets, and nothing in it is a guess. This one "
+            "guesses, from neural networks trained on experimental assay "
+            "data in the Therapeutics Data Commons.\n\n"
+            "Classification endpoints are probabilities in the model's own "
+            "terms, not probabilities of harm in a patient. Regression "
+            "endpoints are point estimates with no error bar and can fall "
+            "outside physical possibility; those are flagged rather than "
+            "printed as fact. Training sets range from 278 compounds "
+            "(carcinogenicity) to about 13,000 (CYP2D6), and the size is "
+            "given beside every value."
+        ),
+    )
+    admet_ml_parser.add_argument(
+        "ligands",
+        type=Path,
+        help="SMILES file (one 'SMILES name' per line) or an SDF",
+    )
+    admet_ml_parser.add_argument(
+        "-o", "--out", type=Path, default=None,
+        help="write a CSV here as well as printing a summary",
+    )
+    admet_ml_parser.add_argument(
+        "--category",
+        action="append",
+        choices=list(_ADMET_ML_CATEGORIES),
+        help="limit to one category; repeatable (default: all)",
+    )
+    admet_ml_parser.add_argument(
+        "--json", action="store_true",
+        help="emit JSON instead of the readable summary",
     )
 
     # known
@@ -1224,6 +1271,114 @@ def cmd_figures(args) -> int:
     return 0 if drawn else 1
 
 
+def cmd_admet_ml(args) -> int:
+    """Predicted ADMET endpoints. Never merged with calculated ones."""
+    from . import admet_ml
+
+    ok, why = admet_ml.available()
+    if not ok:
+        print(why, file=sys.stderr)
+        return 1
+
+    from . import ligprep
+    from rdkit import Chem
+
+    try:
+        compounds = []
+        for mol, name in ligprep.read_molecules(args.ligands):
+            if mol is None:
+                continue
+            try:
+                Chem.SanitizeMol(mol)
+            except Exception as error:
+                print(
+                    f"skipping {name}: RDKit could not sanitise it ({error})",
+                    file=sys.stderr,
+                )
+                continue
+            compounds.append((name, Chem.MolToSmiles(mol)))
+    except Exception as error:
+        print(f"could not read {args.ligands}: {error}", file=sys.stderr)
+        return 1
+    if not compounds:
+        print(f"no compounds found in {args.ligands}", file=sys.stderr)
+        return 1
+
+    try:
+        results = admet_ml.predict(compounds)
+    except admet_ml.AdmetMLError as error:
+        print(f"ADMET-AI could not run: {error}", file=sys.stderr)
+        return 1
+
+    wanted = set(args.category) if args.category else None
+
+    if args.json:
+        import json as _json
+
+        payload = {
+            "source": "ADMET-AI",
+            "kind": "prediction",
+            "caveats": list(admet_ml.STANDING_CAVEATS),
+            "compounds": [r.to_dict() for r in results],
+        }
+        print(_json.dumps(payload, indent=2))
+    else:
+        print("Predicted ADMET endpoints (ADMET-AI)")
+        print("=" * 72)
+        for caveat in admet_ml.STANDING_CAVEATS:
+            print(_wrap_note(caveat, width=70, indent="  "))
+            print()
+        for result in results:
+            for line in admet_ml.summary_lines(result, categories=wanted):
+                print(line)
+            print()
+
+    if args.out:
+        try:
+            _write_admet_ml_csv(args.out, results, wanted)
+        except OSError as error:
+            print(f"could not write {args.out}: {error}", file=sys.stderr)
+            return 1
+        print(f"wrote {args.out}", file=sys.stderr)
+
+    flagged = sum(len(r.flagged) for r in results)
+    if flagged:
+        print(
+            f"{flagged} value(s) fell outside the physically possible range "
+            "and are marked; they are not usable as stated.",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _write_admet_ml_csv(path, results, wanted) -> None:
+    """One row per compound per endpoint, with provenance in every row."""
+    import csv
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow([
+            "compound", "smiles", "category", "endpoint", "value", "unit",
+            "task", "training_set", "n_train", "drugbank_percentile",
+            "outside_possible_range", "kind", "source",
+        ])
+        for result in results:
+            for prediction in result.predictions:
+                endpoint = prediction.endpoint
+                if wanted is not None and endpoint.category not in wanted:
+                    continue
+                writer.writerow([
+                    result.name, result.smiles, endpoint.category,
+                    endpoint.label, f"{prediction.value:.6g}", endpoint.unit,
+                    endpoint.task, endpoint.dataset, endpoint.n_train or "",
+                    "" if prediction.percentile is None
+                    else f"{prediction.percentile:.2f}",
+                    "yes" if prediction.out_of_range else "no",
+                    "prediction", "ADMET-AI",
+                ])
+
+
 def cmd_known(args) -> int:
     """List compounds observed bound to a target elsewhere in the PDB.
 
@@ -1573,6 +1728,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "variants":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_variants(args)
+    if args.command == "admet-ml":
+        setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
+        return cmd_admet_ml(args)
     if args.command == "known":
         setup_logging(verbose=getattr(args, "verbose", False), quiet=True)
         return cmd_known(args)

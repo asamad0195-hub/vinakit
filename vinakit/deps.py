@@ -337,6 +337,22 @@ _add(
 
 _add(
     Dependency(
+        key="admet-ai",
+        name="ADMET-AI",
+        module="admet_ai",
+        purpose="predicted ADMET endpoints, including hepatotoxicity (DILI)",
+        required=False,
+        install=f'{_PIP} "vinakit[admet-ml]"',
+        note="Optional and large: pulls in PyTorch and Chemprop. Everything "
+        "it reports is a model prediction, not a measurement. Without it, "
+        "ADMET reporting falls back to RDKit descriptors, rule sets and "
+        "structural alerts, which is the default and is not a degraded mode.",
+    )
+)
+
+
+_add(
+    Dependency(
         key="openbabel",
         name="Open Babel (Python bindings)",
         purpose="File conversion, pH-aware protonation, symmetry-aware RMSD",

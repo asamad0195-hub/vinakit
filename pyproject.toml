@@ -67,7 +67,17 @@ analysis = [
     "rich>=13.0",
 ]
 
-# Everything, for a workstation install.
+# Predicted ADMET endpoints (ADMET-AI). Separate and large: it pulls in
+# PyTorch and Chemprop, roughly doubling the installed size. Everything it
+# reports is a model prediction, never a measurement, and the toolkit is
+# fully usable without it -- vinakit.admet still computes descriptors,
+# rule sets and structural alerts from RDKit alone.
+admet-ml = [
+    "admet-ai>=2.0",
+]
+
+# Everything, for a workstation install. Deliberately excludes admet-ml:
+# a multi-gigabyte download should be asked for, not arrive with "all".
 all = ["vinakit[app,analysis]"]
 
 dev = [
