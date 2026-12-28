@@ -44,6 +44,7 @@ export function ContactsExport({ runId }) {
 
   return (
     <Panel
+      collapsible
       title="Scores with contacts"
       subtitle="Affinity joined to the residues each pose touches"
     >

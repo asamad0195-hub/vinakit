@@ -132,3 +132,98 @@ body {
   background: #ffffff;
   border-radius: 0.5rem;
 }
+
+/* ---------------------------------------------------------------------
+   Motion
+   ---------------------------------------------------------------------
+   One scale, used everywhere, so that nothing in the interface moves at a
+   speed nothing else moves at. The durations are short on purpose: this is
+   a tool somebody drives for an hour at a time, and animation that reads
+   as elegant on the first run reads as a delay on the fiftieth.
+
+   Every value here is disabled wholesale by the prefers-reduced-motion
+   block above, which is why these are plain custom properties rather than
+   anything conditional.                                                 */
+:root {
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);   /* decelerating, no overshoot */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --fast: 120ms;    /* hover, press: must feel instant */
+  --base: 220ms;    /* disclosure, drawers: the reader follows it */
+  --slow: 320ms;    /* a whole panel arriving */
+}
+
+/* A disclosure that animates to its own height without measuring it.
+   grid-template-rows between 0fr and 1fr interpolates, which height:auto
+   does not, so there is no ResizeObserver and no jump when content loads
+   late -- which it does here, because panels fill from the API. */
+.disclosure {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--base) var(--ease);
+}
+.disclosure[data-open='true'] {
+  grid-template-rows: 1fr;
+}
+.disclosure > .disclosure-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* The chevron that says which way a disclosure will go. */
+.chevron {
+  transition: transform var(--base) var(--ease);
+}
+.chevron[data-open='true'] {
+  transform: rotate(90deg);
+}
+
+/* Panels and rows settle rather than snap. Colour and shadow only --
+   never layout properties, which would make scrolling jump. */
+.settle {
+  transition: background-color var(--fast) var(--ease),
+              border-color var(--fast) var(--ease),
+              box-shadow var(--fast) var(--ease),
+              color var(--fast) var(--ease),
+              opacity var(--fast) var(--ease);
+}
+
+/* The rail collapsing to icons. Width is safe to animate here because the
+   rail is a fixed-width flex child: nothing reflows except itself. */
+.rail {
+  transition: width var(--base) var(--ease);
+}
+
+/* Content arriving: a short rise, no fade-from-nothing, so text never
+   renders at an unreadable opacity on a slow frame. */
+@keyframes rise {
+  from { opacity: 0.4; transform: translateY(4px); }
+  to   { opacity: 1;   transform: none; }
+}
+.rise {
+  animation: rise var(--slow) var(--ease-out) both;
+}
+
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes palette-in {
+  from { opacity: 0; transform: translateY(-8px) scale(0.98); }
+  to   { opacity: 1; transform: none; }
+}
+.overlay-in { animation: overlay-in var(--fast) var(--ease-out) both; }
+.palette-in { animation: palette-in var(--base) var(--ease-out) both; }
+
+/* A score bar in the compound rail. Width animates so that re-sorting or
+   filtering reads as the same bars moving, not as a new set appearing. */
+.score-bar {
+  transition: width var(--slow) var(--ease), background-color var(--fast) var(--ease);
+}
+
+/* Sticky headers inside scrolling panels. */
+.sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgb(var(--surface-1));
+}

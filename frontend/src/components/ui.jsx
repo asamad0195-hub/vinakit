@@ -4,7 +4,75 @@ export function cx(...parts) {
   return parts.filter(Boolean).join(' ')
 }
 
-export function Panel({ title, subtitle, actions, children, className, bodyClass }) {
+/** The chevron used by every collapsible thing, so they all turn alike. */
+export function Chevron({ open, className }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      data-open={open ? 'true' : 'false'}
+      className={cx('chevron h-3.5 w-3.5 shrink-0 text-ink-3', className)}
+    >
+      <path
+        d="M6 4l4 4-4 4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}
+
+/**
+ * A region that animates open and shut without anyone measuring it.
+ *
+ * The content stays mounted when shut, which is deliberate: a 3D viewer or
+ * a loaded table inside a collapsed section should not have to rebuild
+ * itself every time somebody glances at it. `unmount` opts out for content
+ * that is expensive to keep alive.
+ */
+export function Disclosure({ open, children, className, unmount = false }) {
+  return (
+    <div data-open={open ? 'true' : 'false'} className={cx('disclosure', className)}>
+      <div className="disclosure-inner">{(!unmount || open) && children}</div>
+    </div>
+  )
+}
+
+export function Panel({
+  title,
+  subtitle,
+  actions,
+  children,
+  className,
+  bodyClass,
+  collapsible = false,
+  defaultOpen = true,
+  badge,
+}) {
+  const [open, setOpen] = React.useState(defaultOpen)
+  const canCollapse = collapsible && Boolean(title)
+  const shown = !canCollapse || open
+
+  const heading = (
+    <div className="flex min-w-0 items-center gap-2">
+      {canCollapse && <Chevron open={shown} />}
+      <div className="min-w-0 text-left">
+        {title && (
+          <h2 className="text-sm font-semibold tracking-tight text-ink-1">{title}</h2>
+        )}
+        {subtitle && <p className="mt-0.5 text-xs text-ink-2">{subtitle}</p>}
+      </div>
+      {badge != null && (
+        <span className="ml-1 shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-ink-2 tnum">
+          {badge}
+        </span>
+      )}
+    </div>
+  )
+
   return (
     <section
       className={cx(
@@ -13,18 +81,88 @@ export function Panel({ title, subtitle, actions, children, className, bodyClass
       )}
     >
       {(title || actions) && (
-        <header className="flex items-start justify-between gap-4 border-b border-line px-4 py-3">
-          <div className="min-w-0">
-            {title && (
-              <h2 className="text-sm font-semibold tracking-tight text-ink-1">{title}</h2>
-            )}
-            {subtitle && <p className="mt-0.5 text-xs text-ink-2">{subtitle}</p>}
-          </div>
+        <header
+          className={cx(
+            'flex items-start justify-between gap-4 px-4 py-3',
+            shown ? 'border-b border-line' : '',
+          )}
+        >
+          {canCollapse ? (
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              aria-expanded={shown}
+              className="settle -m-1 flex min-w-0 flex-1 items-center rounded-lg p-1 text-left hover:bg-surface-2"
+            >
+              {heading}
+            </button>
+          ) : (
+            heading
+          )}
           {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
         </header>
       )}
-      <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>{children}</div>
+      {canCollapse ? (
+        <Disclosure open={shown} className="min-h-0 flex-1">
+          <div className={cx('min-h-0 overflow-auto p-4', bodyClass)}>{children}</div>
+        </Disclosure>
+      ) : (
+        <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>{children}</div>
+      )}
     </section>
+  )
+}
+
+/**
+ * An inline collapsible section: a row you click, and content below it.
+ * Used for the things that clutter a page when always open -- advanced
+ * options, the full list of checks, a long caveat.
+ */
+export function Fold({
+  label,
+  hint,
+  badge,
+  tone,
+  defaultOpen = false,
+  children,
+  className,
+}) {
+  const [open, setOpen] = React.useState(defaultOpen)
+  const tones = {
+    warn: 'text-warn',
+    bad: 'text-bad',
+    good: 'text-good',
+  }
+  return (
+    <div className={cx('rounded-lg border border-line bg-surface-1', className)}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="settle flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-surface-2"
+      >
+        <Chevron open={open} />
+        <span
+          className={cx(
+            'min-w-0 flex-1 truncate text-xs font-medium',
+            tone ? tones[tone] : 'text-ink-1',
+          )}
+        >
+          {label}
+        </span>
+        {badge != null && (
+          <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-ink-2 tnum">
+            {badge}
+          </span>
+        )}
+        {hint && !open && (
+          <span className="hidden shrink-0 text-[11px] text-ink-3 sm:block">{hint}</span>
+        )}
+      </button>
+      <Disclosure open={open}>
+        <div className="border-t border-line px-3 py-2.5">{children}</div>
+      </Disclosure>
+    </div>
   )
 }
 

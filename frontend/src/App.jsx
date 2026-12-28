@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, watchJob } from './api.js'
 import {
   Button,
+  Chevron,
+  Disclosure,
   Empty,
+  Fold,
   Input,
   Lightbox,
   Note,
@@ -11,6 +14,8 @@ import {
   Verdict,
   cx,
 } from './components/ui.jsx'
+import Palette from './components/Palette.jsx'
+import CompoundRail from './components/CompoundRail.jsx'
 import RunSetup from './components/RunSetup.jsx'
 import JobConsole from './components/JobConsole.jsx'
 import ResultsTable from './components/ResultsTable.jsx'
@@ -70,6 +75,19 @@ const DETAIL_TABS = [
 
 export default function App() {
   const [page, setPage] = useState('setup')
+  // The rail's state outlives a reload: somebody who collapses it wants it
+  // collapsed, not collapsed until they next open the app.
+  const [railCollapsed, setRailCollapsed] = useState(
+    () => localStorage.getItem('vinakit.rail') === 'collapsed',
+  )
+  const [paletteOpen, setPaletteOpen] = useState(false)
+
+  useEffect(() => {
+    localStorage.setItem(
+      'vinakit.rail',
+      railCollapsed ? 'collapsed' : 'open',
+    )
+  }, [railCollapsed])
   const [detailTab, setDetailTab] = useState('poses')
   const [theme, setTheme] = useState(
     () => localStorage.getItem('vinakit-theme') || 'light',
@@ -193,6 +211,129 @@ export default function App() {
 
   const running = job?.status === 'running' || job?.status === 'queued'
 
+  /**
+   * What the palette can reach.
+   *
+   * Compounds are included only when a run is open, because an entry that
+   * opens nothing is worse than an absent one: it teaches that the palette
+   * is unreliable. Pages that need a run carry `disabled`, which keeps them
+   * out of the list and out of the count rather than offering a dead row.
+   */
+  const paletteItems = useMemo(() => {
+    const needsRun = new Set(['results', 'analysis', 'export'])
+    const items = []
+
+    for (const [key, label, hint] of PAGES) {
+      items.push({
+        id: `page:${key}`,
+        group: 'Go to',
+        label,
+        keywords: hint,
+        hint: needsRun.has(key) && !runId ? 'needs a run' : '',
+        disabled: needsRun.has(key) && !runId,
+        run: () => setPage(key),
+      })
+    }
+
+    for (const entry of runs) {
+      items.push({
+        id: `run:${entry.id}`,
+        group: 'Runs',
+        label: entry.id,
+        keywords: 'run open workspace',
+        hint: entry.id === runId ? 'open' : '',
+        run: () => openRun(entry.id),
+      })
+    }
+
+    for (const row of results?.rows || []) {
+      const affinity = Number(row.affinity_kcal_mol)
+      items.push({
+        id: `cmp:${row.ligand}`,
+        group: 'Compounds',
+        label: row.ligand,
+        badge: Number.isFinite(affinity) ? affinity.toFixed(1) : '',
+        keywords: row.compound || '',
+        run: () => {
+          setPage('results')
+          setSelected(row.ligand)
+        },
+      })
+    }
+
+    items.push(
+      {
+        id: 'act:theme',
+        group: 'View',
+        label: theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode',
+        keywords: 'theme dark light appearance contrast',
+        run: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')),
+      },
+      {
+        id: 'act:rail',
+        group: 'View',
+        label: railCollapsed ? 'Expand the sidebar' : 'Collapse the sidebar',
+        keywords: 'sidebar rail navigation collapse hide',
+        run: () => setRailCollapsed((v) => !v),
+      },
+    )
+
+    for (const [key, label] of DETAIL_TABS) {
+      items.push({
+        id: `tab:${key}`,
+        group: 'View',
+        label,
+        keywords: 'tab panel detail',
+        disabled: !runId,
+        run: () => {
+          setPage('results')
+          setDetailTab(key)
+        },
+      })
+    }
+
+    return items
+  }, [runs, runId, results, theme, railCollapsed, openRun])
+
+  /**
+   * The global keys.
+   *
+   * Guarded on the event target: a screen with a SMILES box and a filter
+   * field must not steal "/" or a bare letter from someone typing into
+   * them. Only the modified chords work everywhere.
+   */
+  useEffect(() => {
+    const onKey = (event) => {
+      const target = event.target
+      const typing =
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+
+      const chord = event.metaKey || event.ctrlKey
+      if (chord && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((v) => !v)
+        return
+      }
+      if (chord && event.key === '\\') {
+        event.preventDefault()
+        setRailCollapsed((v) => !v)
+        return
+      }
+      if (typing) return
+      if (event.key === '/') {
+        event.preventDefault()
+        setPaletteOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+
   const admetByName = useMemo(() => {
     if (!admet?.profiles) return null
     return Object.fromEntries(admet.profiles.map((p) => [p.name, p]))
@@ -273,7 +414,13 @@ export default function App() {
 
   return (
     <div className="flex h-full flex-col bg-surface-0">
+      <Palette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        items={paletteItems}
+      />
       <Header
+        onOpenPalette={() => setPaletteOpen(true)}
         runs={runs}
         runId={runId}
         onOpenRun={openRun}
@@ -283,7 +430,14 @@ export default function App() {
       />
 
       <div className="flex min-h-0 flex-1">
-        <Sidebar page={page} setPage={setPage} runId={runId} running={running} />
+        <Sidebar
+          page={page}
+          setPage={setPage}
+          runId={runId}
+          running={running}
+          collapsed={railCollapsed}
+          onToggle={() => setRailCollapsed((v) => !v)}
+        />
 
         <main className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
           {page === 'setup' && <RunSetup onStarted={startRun} busy={running} />}
@@ -530,61 +684,119 @@ function StoredLog({ log, runId }) {
   )
 }
 
-function Sidebar({ page, setPage, runId, running }) {
+/** One glyph per page. Drawn, not typed: an emoji renders differently on
+ *  every platform and at icon size the differences are the whole signal. */
+const GLYPHS = {
+  setup: 'M3 4h10M3 8h7M3 12h4',
+  run: 'M4 8l3 3 5-7',
+  results: 'M3 13V7M8 13V3M13 13v-4',
+  analysis: 'M4 3h6l3 3v7H4zM10 3v3h3',
+  export: 'M8 11V3M5 6l3-3 3 3M3 13h10',
+  environment: 'M8 3v3M8 10v3M3.5 8h3M9.5 8h3',
+}
+
+function Sidebar({ page, setPage, runId, running, collapsed, onToggle }) {
   // Pages that read a finished run are disabled until one is open, with the
   // reason given, rather than offered and then found empty.
   const needsRun = new Set(['results', 'analysis', 'export'])
 
   return (
-    <nav className="flex w-56 shrink-0 flex-col overflow-auto border-r border-line bg-surface-1 p-2">
+    <nav
+      className={cx(
+        'rail flex shrink-0 flex-col overflow-hidden border-r border-line bg-surface-1 p-2',
+        collapsed ? 'w-14' : 'w-56',
+      )}
+    >
       {PAGES.map(([key, label, hint, group]) => {
         const blocked = needsRun.has(key) && !runId
         const active = page === key
         return (
           <React.Fragment key={key}>
-            {group && (
+            {group && !collapsed && (
               <p className="mb-1 mt-3 px-3 text-2xs font-semibold uppercase tracking-wider text-ink-3">
                 {group}
               </p>
             )}
-          <button
-            key={key}
-            type="button"
-            disabled={blocked}
-            onClick={() => setPage(key)}
-            title={blocked ? 'Open a run first' : hint}
-            className={cx(
-              'mb-0.5 block w-full rounded-lg px-3 py-2 text-left transition',
-              active
-                ? 'bg-accent-wash'
-                : blocked
-                  ? 'cursor-not-allowed opacity-45'
-                  : 'hover:bg-surface-2',
-            )}
-          >
-            <span
+            {group && collapsed && <div className="my-2 mx-2 border-t border-line" />}
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={() => setPage(key)}
+              title={blocked ? 'Open a run first' : collapsed ? label : hint}
               className={cx(
-                'flex items-center gap-1.5 text-xs font-semibold',
-                active ? 'text-accent-strong' : 'text-ink-1',
+                'settle mb-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left',
+                collapsed && 'justify-center px-0',
+                active
+                  ? 'bg-accent-wash'
+                  : blocked
+                    ? 'cursor-not-allowed opacity-45'
+                    : 'hover:bg-surface-2',
               )}
             >
-              {label}
-              {key === 'run' && running && (
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+              <span className="relative shrink-0">
+                <svg
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                  className={cx(
+                    'h-4 w-4',
+                    active ? 'text-accent-strong' : 'text-ink-3',
+                  )}
+                >
+                  <path
+                    d={GLYPHS[key]}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                {key === 'run' && running && (
+                  <span className="absolute -right-1 -top-1 h-1.5 w-1.5 animate-pulse rounded-full bg-accent" />
+                )}
+              </span>
+              {!collapsed && (
+                <span className="min-w-0 flex-1">
+                  <span
+                    className={cx(
+                      'block truncate text-xs font-semibold',
+                      active ? 'text-accent-strong' : 'text-ink-1',
+                    )}
+                  >
+                    {label}
+                  </span>
+                  <span className="mt-0.5 block truncate text-2xs leading-snug text-ink-2">
+                    {hint}
+                  </span>
+                </span>
               )}
-            </span>
-            <span className="mt-0.5 block text-2xs leading-snug text-ink-2">
-              {hint}
-            </span>
-          </button>
+            </button>
           </React.Fragment>
         )
       })}
+
       <div className="flex-1" />
-      <WorkspaceCard />
-      <p className="px-3 pb-1 pt-2 text-2xs leading-snug text-ink-3">
-        Created by Abdus Samad and Claude
-      </p>
+
+      {!collapsed && <WorkspaceCard />}
+
+      <button
+        type="button"
+        onClick={onToggle}
+        title={collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'}
+        className={cx(
+          'settle mt-1 flex items-center gap-2 rounded-lg px-3 py-2 text-ink-3 hover:bg-surface-2 hover:text-ink-1',
+          collapsed && 'justify-center px-0',
+        )}
+      >
+        <Chevron open={collapsed} className="h-3.5 w-3.5" />
+        {!collapsed && <span className="text-2xs">Collapse</span>}
+      </button>
+
+      {!collapsed && (
+        <p className="px-3 pb-1 text-2xs leading-snug text-ink-3">
+          Created by Abdus Samad and Claude
+        </p>
+      )}
     </nav>
   )
 }
@@ -712,6 +924,12 @@ function WorkspaceCard() {
 }
 
 function ResultsPage(props) {
+  // Shut by default on a narrow window, where 224px of rail costs more
+  // than the hunt it saves.
+  const showRail = (props.results?.rows || []).length > 1
+  const [railShut, setRailShut] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 1280,
+  )
   const {
     runId, results, loading, error, selected, onSelect, admetByName,
     receptorPath, viewerPoses, structures, detailTab, setDetailTab,
@@ -792,7 +1010,10 @@ function ResultsPage(props) {
           and re-parse the receptor and lose the camera. */}
       <div
         className={cx(
-          'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]',
+          'grid grid-cols-1 gap-4',
+          showRail
+            ? 'lg:grid-cols-[minmax(0,1fr)_auto_24rem]'
+            : 'lg:grid-cols-[minmax(0,1fr)_24rem]',
           VIEW_SIZES[viewSize] || VIEW_SIZES.normal,
         )}
       >
@@ -808,6 +1029,16 @@ function ResultsPage(props) {
             box={structures?.box}
             highlightResidues={contactResidues}
             interactionLines={contactLines}
+          />
+        )}
+
+        {showRail && (
+          <CompoundRail
+            rows={results.rows}
+            selected={selected}
+            onSelect={onSelect}
+            collapsed={railShut}
+            onToggleCollapse={() => setRailShut((v) => !v)}
           />
         )}
 
@@ -885,6 +1116,8 @@ function ResultsPage(props) {
       </div>
 
       <Panel
+        collapsible
+        badge={results.rows?.length ?? 0}
         title="Ranked compounds"
         subtitle={`${results.rows?.length ?? 0} docked states · ${runId}`}
         actions={
@@ -980,7 +1213,7 @@ function normalise(name) {
     .replace(/[^a-z0-9]+/g, '')
 }
 
-function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme }) {
+function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme, onOpenPalette }) {
   const [open, setOpen] = useState(false)
   return (
     <header className="flex shrink-0 items-center justify-between gap-4 border-b border-line bg-surface-1 px-4 py-2.5">
@@ -992,6 +1225,21 @@ function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme }) {
       </div>
 
       <div className="flex items-center gap-3">
+        <button
+          type="button"
+          onClick={onOpenPalette}
+          title="Search runs, compounds and pages"
+          className="settle group flex items-center gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-ink-3 hover:border-line-strong hover:text-ink-2"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true" className="h-3.5 w-3.5">
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10.5 10.5L14 14" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+          <span className="hidden text-2xs sm:block">Search</span>
+          <kbd className="hidden rounded border border-line bg-surface-1 px-1 font-mono text-[10px] sm:block">
+            /
+          </kbd>
+        </button>
         {job && (
           <span className="flex items-center gap-1.5 text-2xs text-ink-2">
             <span
@@ -1071,7 +1319,7 @@ function Header({ runs, runId, onOpenRun, job, theme, onToggleTheme }) {
  * costs more than it saves.
  */
 function RunCaveats({ caveats }) {
-  const [expanded, setExpanded] = useState(false)
+  const [open, setOpen] = useState(false)
 
   // The table works out the score-resolution warning itself, from the rows
   // it is drawing, and words it better. Repeating it here would put the
@@ -1079,46 +1327,72 @@ function RunCaveats({ caveats }) {
   const relevant = (caveats || []).filter((c) => c.code !== 'ranking-resolution')
   if (!relevant.length) return null
 
-  const shown = expanded ? relevant : relevant.slice(0, 2)
-  const hidden = relevant.length - shown.length
+  // A failure is never folded away. The whole reason these moved out of
+  // "Show report" was that the one fact which invalidates a ranking was a
+  // click from the ranking; hiding it behind a different click would put
+  // it back. Warnings do fold: they are worth reading once, not worth a
+  // wall above every table forever.
+  const failures = relevant.filter((c) => c.level === 'fail')
+  const warnings = relevant.filter((c) => c.level !== 'fail')
+
+  const body = (caveat) => (
+    <div
+      key={caveat.code + caveat.message}
+      className={cx(
+        'rounded-lg border px-3 py-2',
+        caveat.level === 'fail'
+          ? 'border-bad/40 bg-bad-wash'
+          : 'border-warn/40 bg-warn-wash',
+      )}
+    >
+      <p className="text-xs leading-relaxed text-ink-1">{caveat.message}</p>
+      {caveat.detail && (
+        <p className="mt-0.5 text-2xs leading-relaxed text-ink-2">{caveat.detail}</p>
+      )}
+    </div>
+  )
 
   return (
     <div className="mb-3 space-y-1.5">
-      {shown.map((caveat) => (
-        <div
-          key={caveat.code + caveat.message}
-          className={cx(
-            'rounded-lg border px-3 py-2',
-            caveat.level === 'fail'
-              ? 'border-bad/40 bg-bad-wash'
-              : 'border-warn/40 bg-warn-wash',
-          )}
-        >
-          <p className="text-xs leading-relaxed text-ink-1">{caveat.message}</p>
-          {caveat.detail && (
-            <p className="mt-0.5 text-2xs leading-relaxed text-ink-2">
-              {caveat.detail}
-            </p>
-          )}
+      {failures.map(body)}
+
+      {warnings.length > 0 && (
+        <div className="overflow-hidden rounded-lg border border-warn/40 bg-warn-wash">
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="settle flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-warn/10"
+          >
+            <Chevron open={open} className="text-warn" />
+            <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink-1">
+              {open
+                ? `${warnings.length} check${warnings.length === 1 ? '' : 's'} from this run`
+                : warnings[0].message}
+            </span>
+            {!open && warnings.length > 1 && (
+              <span className="shrink-0 rounded-full bg-warn/20 px-2 py-0.5 text-[11px] text-ink-1 tnum">
+                +{warnings.length - 1}
+              </span>
+            )}
+          </button>
+          <Disclosure open={open}>
+            <div className="space-y-1.5 border-t border-warn/30 px-3 py-2">
+              {warnings.map((caveat) => (
+                <div key={caveat.code + caveat.message}>
+                  <p className="text-xs leading-relaxed text-ink-1">
+                    {caveat.message}
+                  </p>
+                  {caveat.detail && (
+                    <p className="mt-0.5 text-2xs leading-relaxed text-ink-2">
+                      {caveat.detail}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Disclosure>
         </div>
-      ))}
-      {hidden > 0 && (
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="text-2xs text-ink-2 underline-offset-2 hover:text-ink-1 hover:underline"
-        >
-          {hidden} more check{hidden === 1 ? '' : 's'} from this run
-        </button>
-      )}
-      {expanded && relevant.length > 2 && (
-        <button
-          type="button"
-          onClick={() => setExpanded(false)}
-          className="text-2xs text-ink-2 underline-offset-2 hover:text-ink-1 hover:underline"
-        >
-          Show fewer
-        </button>
       )}
     </div>
   )

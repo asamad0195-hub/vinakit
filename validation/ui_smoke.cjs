@@ -99,7 +99,10 @@ const fail = (message) => problems.push(message);
   await page.waitForTimeout(4000);
 
   const markup = async () => {
-    const svg = page.locator('svg').first();
+    // Named, not positional. `svg` also matches the chevrons and glyphs in
+    // the chrome, which sort ahead of the figure in document order, so
+    // .first() silently compared an icon with itself.
+    const svg = page.locator('[data-testid="interaction-diagram"] svg').first();
     return (await svg.count()) ? svg.innerHTML() : '';
   };
 

@@ -225,6 +225,7 @@ export default function Diagram2D({
   // the chips legible instead of overlapping.
   const figure = (
     <div
+      data-testid="interaction-diagram"
       className="[&>svg]:h-auto [&>svg]:w-full"
       dangerouslySetInnerHTML={{ __html: data.svg }}
     />
