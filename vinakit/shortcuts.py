@@ -96,11 +96,30 @@ def icon_path(suffix: str) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 
+def _macos_bundle_locations() -> tuple[Path, Path]:
+    """Everywhere a bundle of ours could be, system folder first.
+
+    `_macos_applications_dir` picks one of these to write into depending
+    on whether /Applications is writable, and that answer can differ
+    between the run that installed and the run that removes. So removal
+    sweeps both rather than trusting today's answer.
+
+    Removal goes through here rather than naming /Applications outright,
+    and that is the point of the function. A literal path cannot be
+    redirected: the test that exercised removal redirected
+    `_macos_applications_dir` and `Path.home()`, which looked like enough,
+    while `remove()` walked past both and deleted the real installed app
+    from the machine running the tests. It passed every time, because a
+    test that uninstalls the application it is testing has nothing left to
+    complain about.
+    """
+    return Path("/Applications"), Path.home() / "Applications"
+
+
 def _macos_applications_dir() -> Path:
-    system = Path("/Applications")
+    system, user = _macos_bundle_locations()
     if os.access(system, os.W_OK):
         return system
-    user = Path.home() / "Applications"
     user.mkdir(parents=True, exist_ok=True)
     return user
 
@@ -158,12 +177,21 @@ def _create_macos(command: Path, desktop: bool) -> dict:
     steps: list[tuple[str, bool, str]] = []
     bundle = _macos_applications_dir() / f"{APP_NAME}.app"
 
+    # Built beside the installed bundle and swapped in at the end, rather
+    # than deleting the installed one and writing where it stood. Anything
+    # that went wrong in between -- a full disk, a permission, an
+    # interrupt -- used to leave the machine with no application at all,
+    # and reinstalling is the one moment you can least afford that.
+    staging = bundle.with_name(f".{APP_NAME}.app.new")
+    previous = bundle.with_name(f".{APP_NAME}.app.old")
+
     try:
-        contents = bundle / "Contents"
+        for leftover in (staging, previous):
+            if leftover.exists():
+                shutil.rmtree(leftover)
+        contents = staging / "Contents"
         macos = contents / "MacOS"
         resources = contents / "Resources"
-        if bundle.exists():
-            shutil.rmtree(bundle)
         macos.mkdir(parents=True)
         resources.mkdir(parents=True)
 
@@ -199,6 +227,20 @@ def _create_macos(command: Path, desktop: bool) -> dict:
             info["CFBundleIconFile"] = f"{APP_NAME}.icns"
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 
+        # Two renames within one directory: the window in which no bundle
+        # exists is the gap between them. If the second fails the first is
+        # undone, so the worst case is the old application, not none.
+        if bundle.exists():
+            bundle.rename(previous)
+        try:
+            staging.rename(bundle)
+        except OSError:
+            if previous.exists() and not bundle.exists():
+                previous.rename(bundle)
+            raise
+        if previous.exists():
+            shutil.rmtree(previous, ignore_errors=True)
+
         steps.append((f"added {bundle} to the application list", True, ""))
         steps.append(_register_with_launch_services(bundle))
         if not icon:
@@ -206,6 +248,7 @@ def _create_macos(command: Path, desktop: bool) -> dict:
                 ("no icon was packaged, so it uses the generic one", True, "")
             )
     except OSError as error:
+        shutil.rmtree(staging, ignore_errors=True)
         steps.append((f"could not write {bundle}", False, str(error)))
         return _steps_result(steps)
 
@@ -227,7 +270,7 @@ def _create_macos(command: Path, desktop: bool) -> dict:
 
 def _remove_macos() -> dict:
     steps: list[tuple[str, bool, str]] = []
-    for base in (Path("/Applications"), Path.home() / "Applications"):
+    for base in _macos_bundle_locations():
         bundle = base / f"{APP_NAME}.app"
         if bundle.exists():
             try:

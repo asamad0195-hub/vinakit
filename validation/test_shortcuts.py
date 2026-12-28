@@ -90,17 +90,100 @@ def test_macos_bundle_is_launchable_and_self_contained(tmp_path, monkeypatch, co
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="the bundle is a macOS thing")
 def test_macos_remove_takes_both_away(tmp_path, monkeypatch, command):
+    """Removal clears the bundle and the alias -- and only inside tmp_path.
+
+    This test used to redirect `_macos_applications_dir` and `Path.home()`
+    and call it enough. It was not: `_remove_macos` named /Applications
+    literally, so neither redirect reached it and every run of the suite
+    deleted the real installed vinakit.app from the developer's machine.
+    It passed throughout, because it only ever asserted that the desktop
+    alias was gone and never that the bundle it created had been removed.
+
+    So the sandbox is now redirected at `_macos_bundle_locations`, which
+    is the single place that knows where bundles live, and the assertions
+    name the files this test created.
+    """
+    applications = tmp_path / "Applications"
+    applications.mkdir()
+    (tmp_path / "Desktop").mkdir()
+    monkeypatch.setattr(shortcuts, "_macos_applications_dir", lambda: applications)
+    monkeypatch.setattr(
+        shortcuts, "_macos_bundle_locations", lambda: (applications,)
+    )
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+    shortcuts.create(desktop=True)
+    bundle = applications / "vinakit.app"
+    assert bundle.exists()
+
+    assert shortcuts.remove()["ok"] is True
+    assert not bundle.exists()
+    assert not (tmp_path / "Desktop" / "vinakit.app").exists()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the bundle is a macOS thing")
+def test_remove_cannot_reach_outside_the_places_it_is_given(tmp_path, monkeypatch):
+    """The guard against the bug above, stated directly.
+
+    Every path removal touches has to come from `_macos_bundle_locations`.
+    A hard-coded /Applications in there is not a test failure anyone would
+    notice -- it is a developer's application quietly disappearing -- so
+    it is checked rather than left to the other test to imply.
+    """
+    sandbox = tmp_path / "only-here"
+    sandbox.mkdir()
+    monkeypatch.setattr(shortcuts, "_macos_bundle_locations", lambda: (sandbox,))
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+
+    removed: list[Path] = []
+    monkeypatch.setattr(
+        shortcuts.shutil, "rmtree", lambda path, **kw: removed.append(Path(path))
+    )
+
+    decoy = sandbox / "vinakit.app"
+    (decoy / "Contents").mkdir(parents=True)
+    shortcuts.remove()
+
+    assert removed == [decoy]
+    for path in removed:
+        assert tmp_path in path.parents or path == tmp_path
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the bundle is a macOS thing")
+def test_a_failed_reinstall_leaves_the_installed_app_standing(
+    tmp_path, monkeypatch, command
+):
+    """Writing the new bundle must not begin by destroying the old one.
+
+    `create` used to delete the installed bundle and then write where it
+    had been, so a full disk, a permission or an interrupt in between left
+    the machine with no application -- during a reinstall, which is the
+    moment you can least afford it. It now builds alongside and swaps.
+    """
     applications = tmp_path / "Applications"
     applications.mkdir()
     (tmp_path / "Desktop").mkdir()
     monkeypatch.setattr(shortcuts, "_macos_applications_dir", lambda: applications)
     monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
 
-    shortcuts.create(desktop=True)
-    # remove() looks in the two standard places, and home is redirected, so
-    # the bundle is put where it will look.
-    assert shortcuts.remove()["ok"] is True
-    assert not (tmp_path / "Desktop" / "vinakit.app").exists()
+    assert shortcuts.create(desktop=False)["ok"] is True
+    bundle = applications / "vinakit.app"
+    runner = bundle / "Contents" / "MacOS" / "vinakit"
+    before = runner.read_text()
+
+    def explode(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(shortcuts.plistlib, "dumps", explode)
+    result = shortcuts.create(desktop=False)
+
+    assert result["ok"] is False
+    # The app the user already had is still there, and still runnable.
+    assert runner.is_file()
+    assert runner.read_text() == before
+    assert runner.stat().st_mode & 0o111
+    # And no half-written staging copy is left lying beside it.
+    assert [p.name for p in applications.iterdir()] == ["vinakit.app"]
 
 
 def test_no_desktop_leaves_the_desktop_alone(tmp_path, monkeypatch, command):
