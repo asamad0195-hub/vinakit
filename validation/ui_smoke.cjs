@@ -83,7 +83,11 @@ const fail = (message) => problems.push(message);
   await runButton.click();
   await page.waitForTimeout(2500);
 
-  await page.getByRole('button', { name: /^Results/ }).first().click();
+  // "Compounds" in the sidebar: the page the ranked table, the poses,
+  // the diagram and the properties all now live on. It was called
+  // Results when properties and the receptor check were pages of their
+  // own, and this check went on waiting thirty seconds for that name.
+  await page.getByRole('button', { name: /^Compounds/ }).first().click();
   await page.waitForTimeout(3500);
 
   // Opening the 2D tab is what causes a diagram to be requested at all;
@@ -128,6 +132,20 @@ const fail = (message) => problems.push(message);
     fail(`the diagram endpoint saw only: ${JSON.stringify(requested)}`);
   }
   if (diagramCalls.some((c) => c.status !== 200)) fail('a diagram request was not 200');
+
+  // Properties joined the diagram and the modes as a tab. Check it opens
+  // and draws a descriptor, because moving a page into a narrow column
+  // is exactly the change that can leave an empty panel behind.
+  const profile = page.getByRole('button', { name: 'Properties', exact: true }).first();
+  if ((await profile.count()) === 0) {
+    fail('the "Properties" tab is missing');
+  } else {
+    await profile.click();
+    await page.waitForTimeout(2500);
+    const shown = await page.getByText(/Molecular weight|Calculated descriptors/).count();
+    if (shown === 0) fail('the Properties tab drew nothing');
+    else console.log('  properties tab: drawn');
+  }
   if (scriptErrors.length) fail(`script errors: ${JSON.stringify(scriptErrors.slice(0, 4))}`);
   if (badResponses.length) fail(`bad responses: ${JSON.stringify(badResponses.slice(0, 6))}`);
 
