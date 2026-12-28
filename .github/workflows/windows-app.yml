@@ -1,0 +1,170 @@
+# The app itself on Windows: a full install, real docking runs, and the
+# interface driven in a browser.
+#
+# What this cannot cover: the native window. A hosted runner has no
+# interactive desktop, so pywebview opening a frame stays a manual check
+# on real hardware. Everything behind it is covered -- the API server does
+# not need a desktop, and the interface is the same React build either
+# way, so the one thing left untested is the window frame.
+#
+# Companion to windows-fixes.yml, which checks the loader and stream
+# faults with the environment deliberately NOT activated. This one tests
+# the ordinary activated path a user gets from install.ps1.
+name: Windows app
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or SHA to test
+        required: false
+        default: main
+
+jobs:
+  app:
+    runs-on: windows-latest
+    timeout-minutes: 75
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: vinakit
+          environment-file: environment.yml
+          auto-activate-base: false
+
+      - name: Install vinakit
+        shell: bash -el {0}
+        run: pip install -e ".[app,analysis]"
+
+      # conda-forge has no Windows build of Vina, which is the whole
+      # reason this script exists.
+      - name: Install AutoDock Vina
+        shell: bash -el {0}
+        run: python packaging/install_vina.py
+
+      - name: What the environment reports
+        shell: bash -el {0}
+        run: python -m vinakit doctor
+
+      # The reference run. Vina is not bit-identical across platforms, so
+      # the assertions are on ordering and on the redock gate rather than
+      # on exact numbers: erlotinib must beat aspirin into the EGFR ATP
+      # pocket, and mode 1 must land within 2.0 A of the crystal pose.
+      - name: Dock into 1M17
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          mkdir -p work && cd work
+          printf 'CCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC erlotinib\nCC(=O)Oc1ccccc1C(=O)O aspirin\n' > demo.smi
+          python -m vinakit screen 1M17 --ligands demo.smi -o run \
+            --non-interactive --exhaustiveness 8 --num-modes 9 --seed 42
+          cat run/results.csv
+          python - <<'PY'
+          import csv, sys
+          rows = list(csv.DictReader(open("run/results.csv")))
+          order = [r["ligand"] for r in rows]
+          print("order:", order)
+          assert order.index("erlotinib") < order.index("aspirin"), \
+              f"erlotinib must outrank aspirin, got {order}"
+          summary = open("run/summary.txt").read()
+          assert "redock-scoring" in summary, "no redock check in the summary"
+          assert "[ok  ] redock-scoring" in summary, \
+              "redock-scoring did not pass:\n" + "\n".join(
+                  l for l in summary.splitlines() if "redock" in l)
+          print("1M17 ok")
+          PY
+
+      # The fault that reported no interactions at all: 6YUN numbers a
+      # resolved His6 tag from -16, and ProLIF stores residue numbers as
+      # uint32.
+      - name: Dock into 6YUN, which is numbered below 1
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          cd work
+          printf 'NC(=O)c1ncn(n1)[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O ribavirin\n' > rib.smi
+          python -m vinakit screen 6YUN --ligands rib.smi -o blind \
+            --non-interactive --blind --exhaustiveness 8 --num-modes 9 --seed 42
+          python - <<'PY'
+          import csv, os
+          path = "blind/interaction_matrix_types.csv"
+          assert os.path.exists(path), \
+              "no interaction matrix: the uint32 fault has returned"
+          rows = list(csv.reader(open(path)))
+          residues = [c for c in rows[0][1:] if c]
+          print("residues:", residues)
+          assert residues, "the matrix has no residue columns"
+          assert any(r.startswith("A:") for r in residues), "no chain A contacts"
+          assert any(r.startswith("B:") for r in residues), "no chain B contacts"
+          assert all("-" not in r.split(":")[1] for r in residues), \
+              f"a shifted label escaped into the output: {residues}"
+          print("6YUN ok")
+          PY
+
+      - name: Methods, export and reference ligands
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          cd work
+          python -m vinakit methods run
+          python -m vinakit export run --layout both
+          python -m vinakit known P00533 -n 5
+
+      - name: Install a browser
+        run: npm install playwright@1 && npx playwright install chromium
+
+      # The interface, driven the way a person drives it. This is the
+      # check for the reported "could not switch between the ligands":
+      # the diagram endpoint must be asked for each compound by name and
+      # the drawing must actually change.
+      - name: Drive the interface
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          python -m vinakit app --server-only --workspace work --port 8765 &
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8765/api/runs >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:8765/api/runs
+          node validation/ui_smoke.cjs http://127.0.0.1:8765 run
+
+      - name: The Start Menu shortcut
+        shell: bash -el {0}
+        run: |
+          set -euo pipefail
+          python -m vinakit shortcut
+          python -c "from vinakit import shortcuts; p = shortcuts.launcher_command(); print('launcher:', p); assert p is not None, 'no launcher found'"
+
+      # Informational. pywebview needs a desktop session the runner does
+      # not have, so a failure here says nothing about real hardware --
+      # but if the server thread starts, that is the stream repair working
+      # in the windowed entry point rather than only in a test.
+      - name: Try the windowed entry point
+        continue-on-error: true
+        shell: bash -el {0}
+        run: |
+          "$CONDA/envs/vinakit/pythonw.exe" -m vinakit app --workspace work --port 8766 &
+          sleep 45
+          curl -sf http://127.0.0.1:8766/api/runs && echo "the windowed process served its API" || echo "no API from the windowed process (expected without a desktop)"
+          cat ~/vinakit-runs/app.log 2>/dev/null || echo "no app.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app-output
+          path: |
+            ui-smoke.png
+            work/run/summary.txt
+            work/run/results.csv
+            work/blind/interaction_matrix_types.csv
+          if-no-files-found: warn
