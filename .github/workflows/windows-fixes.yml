@@ -1,0 +1,85 @@
+# Checks the Windows-only faults found by testing on real hardware in
+# December 2026. Every one of them is invisible on Linux and macOS, so
+# this is the only automated guard on them.
+#
+# Dispatch only, never on push: Windows runners bill at 2x, and nothing
+# here needs to run on every commit.
+name: Windows fixes
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or SHA to check
+        required: false
+        default: claude/nice-edison-kb8ntv
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      # A real conda environment is the point. The fault only exists
+      # because conda keeps native libraries in Library\bin and relies on
+      # activation to make them findable, so a pip-only environment
+      # cannot reproduce it at all.
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          activate-environment: vinakit
+          python-version: "3.12"
+          auto-activate-base: false
+
+      - name: Install the packages the fault needs
+        shell: bash -el {0}
+        run: |
+          conda install -y -c conda-forge numpy matplotlib-base rdkit pandas pytest
+          python -c "import sys; print('prefix:', sys.prefix)"
+
+      - name: Install vinakit without its optional extras
+        shell: bash -el {0}
+        run: pip install -e . --no-deps
+
+      # Everything below deliberately calls python.exe by its absolute
+      # path and never activates, because that is exactly what the
+      # installer, the Start Menu shortcut and the app launcher all do.
+      # Activating here would hide the very thing being tested.
+      - name: Confirm the test condition actually holds
+        run: |
+          echo PATH is:
+          echo %PATH% | findstr /C:"envs\vinakit\Library\bin" && (
+            echo FAIL: Library\bin is on PATH, so this job cannot test the fault
+            exit /b 1
+          ) || echo good: Library\bin is NOT on PATH, which is the condition to test
+
+      - name: BLAS must be reachable without activation
+        run: |
+          set PY=%CONDA%\envs\vinakit\python.exe
+          "%PY%" -c "import vinakit, numpy as np; a=np.random.default_rng(0).random((8,8)); print('matmul ok, trace', (a@a).trace())"
+          if errorlevel 1 (
+            echo FAIL: exit code above. 0xC06D007F means the BLAS chain did not resolve.
+            exit /b 1
+          )
+
+      - name: Drawing a figure must not kill the process
+        run: |
+          set PY=%CONDA%\envs\vinakit\python.exe
+          "%PY%" -c "import vinakit, matplotlib; matplotlib.use('Agg'); import matplotlib.pyplot as plt, numpy as np; f,a=plt.subplots(); a.hist(np.random.default_rng(0).normal(size=200), bins=12); f.canvas.draw(); print('histogram ok')"
+
+      - name: The regression tests for all three faults
+        run: |
+          set PY=%CONDA%\envs\vinakit\python.exe
+          "%PY%" -m pytest validation/test_native_libraries.py validation/test_launcher_streams.py validation/test_interaction_numbering.py -v
+
+      - name: The console entry point still resolves
+        run: |
+          set PY=%CONDA%\envs\vinakit\python.exe
+          "%PY%" -c "import os,sys; from vinakit import shortcuts; p=shortcuts.launcher_command(); print('launcher:', p); sys.exit(0 if p is None or 'Scripts' in str(p) else 1)"
