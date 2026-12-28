@@ -89,16 +89,39 @@ def _register_conda_dll_directories() -> None:
     if os.name != "nt":
         return
     prefix = Path(sys.prefix)
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    known = {entry.lower().rstrip("\\/") for entry in entries if entry}
+    added = False
+
     for relative in ("Library/bin", "Library/mingw-w64/bin", "Library/usr/bin"):
         directory = prefix / relative
         if not directory.is_dir():
             continue
+        text = str(directory)
         try:
-            _dll_directories.append(os.add_dll_directory(str(directory)))
+            _dll_directories.append(os.add_dll_directory(text))
         except OSError:
             # Not fatal: the environment may already be activated, in
             # which case PATH already covers it.
             pass
+
+        # add_dll_directory is necessary but not sufficient, and on its own
+        # it does not fix this crash. AddDllDirectory only extends the
+        # search for callers that opt in with LOAD_LIBRARY_SEARCH_USER_DIRS;
+        # ctypes.CDLL does opt in, which is why an explicit load of
+        # libcblas.dll succeeds. The delay-load stub inside an
+        # already-loaded DLL does not: it calls LoadLibrary with no flags,
+        # gets the legacy search order, and that order consults PATH and
+        # never the added directories. numpy's BLAS is reached exactly that
+        # way, so without the entry below the process still dies at the
+        # first matmul with 0xC06D007F.
+        if text.lower().rstrip("\\/") not in known:
+            entries.insert(0, text)
+            known.add(text.lower().rstrip("\\/"))
+            added = True
+
+    if added:
+        os.environ["PATH"] = os.pathsep.join(entry for entry in entries if entry)
 
 
 _register_conda_dll_directories()
