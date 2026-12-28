@@ -71,7 +71,14 @@ const fail = (message) => problems.push(message);
 
   await page.getByRole('button', { name: /Open a run/ }).first().click();
   await page.waitForTimeout(800);
-  const runButton = page.getByRole('button', { name: new RegExp(RUN) }).first();
+  // Anchored, and the id escaped. An unanchored /run/ also matches the
+  // picker's own "Open a run" button, so a run called "run" re-clicked
+  // the toggle, closed the menu, and left the Results tab disabled --
+  // which then failed thirty seconds later pointing at the wrong thing.
+  const escaped = RUN.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const runButton = page
+    .getByRole('button', { name: new RegExp('^' + escaped + '\\b') })
+    .first();
   if ((await runButton.count()) === 0) throw new Error(`run ${RUN} not in the picker`);
   await runButton.click();
   await page.waitForTimeout(2500);

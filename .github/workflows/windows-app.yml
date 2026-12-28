@@ -65,17 +65,17 @@ jobs:
           set -euo pipefail
           mkdir -p work && cd work
           printf 'CCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC erlotinib\nCC(=O)Oc1ccccc1C(=O)O aspirin\n' > demo.smi
-          python -m vinakit screen 1M17 --ligands demo.smi -o run \
+          python -m vinakit screen 1M17 --ligands demo.smi -o egfr-1m17 \
             --non-interactive --exhaustiveness 8 --num-modes 9 --seed 42
-          cat run/results.csv
+          cat egfr-1m17/results.csv
           python - <<'PY'
           import csv, sys
-          rows = list(csv.DictReader(open("run/results.csv")))
+          rows = list(csv.DictReader(open("egfr-1m17/results.csv")))
           order = [r["ligand"] for r in rows]
           print("order:", order)
           assert order.index("erlotinib") < order.index("aspirin"), \
               f"erlotinib must outrank aspirin, got {order}"
-          summary = open("run/summary.txt").read()
+          summary = open("egfr-1m17/summary.txt").read()
           assert "redock-scoring" in summary, "no redock check in the summary"
           assert "[ok  ] redock-scoring" in summary, \
               "redock-scoring did not pass:\n" + "\n".join(
@@ -92,11 +92,11 @@ jobs:
           set -euo pipefail
           cd work
           printf 'NC(=O)c1ncn(n1)[C@@H]1O[C@H](CO)[C@@H](O)[C@H]1O ribavirin\n' > rib.smi
-          python -m vinakit screen 6YUN --ligands rib.smi -o blind \
+          python -m vinakit screen 6YUN --ligands rib.smi -o ncap-6yun \
             --non-interactive --blind --exhaustiveness 8 --num-modes 9 --seed 42
           python - <<'PY'
           import csv, os
-          path = "blind/interaction_matrix_types.csv"
+          path = "ncap-6yun/interaction_matrix_types.csv"
           assert os.path.exists(path), \
               "no interaction matrix: the uint32 fault has returned"
           rows = list(csv.reader(open(path)))
@@ -115,8 +115,8 @@ jobs:
         run: |
           set -euo pipefail
           cd work
-          python -m vinakit methods run
-          python -m vinakit export run --layout both
+          python -m vinakit methods egfr-1m17
+          python -m vinakit export egfr-1m17 --layout both
           python -m vinakit known P00533 -n 5
 
       - name: Install a browser
@@ -136,7 +136,7 @@ jobs:
             sleep 2
           done
           curl -sf http://127.0.0.1:8765/api/runs
-          node validation/ui_smoke.cjs http://127.0.0.1:8765 run
+          node validation/ui_smoke.cjs http://127.0.0.1:8765 egfr-1m17
 
       - name: The Start Menu shortcut
         shell: bash -el {0}
@@ -164,7 +164,7 @@ jobs:
           name: windows-app-output
           path: |
             ui-smoke.png
-            work/run/summary.txt
-            work/run/results.csv
-            work/blind/interaction_matrix_types.csv
+            work/egfr-1m17/summary.txt
+            work/egfr-1m17/results.csv
+            work/ncap-6yun/interaction_matrix_types.csv
           if-no-files-found: warn
