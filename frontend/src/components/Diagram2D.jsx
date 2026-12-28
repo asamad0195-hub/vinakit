@@ -19,10 +19,38 @@ import { saveText } from '../save.js'
  * the receptor was read without chemical perception, that whole classes of
  * interaction are missing from the picture rather than absent from the
  * pose. A clean-looking diagram with no caption would imply a complete one.
+ *
+ * The panel also names its own subject. It used to take the compound from
+ * the table's selected row and the pose from the 3D view's tick list, and
+ * say neither, so the figure could change from an action on another tab
+ * and -- in compare mode, where the 3D view overlays several compounds --
+ * the two views would show different molecules side by side with nothing
+ * to say so. A figure that does not state what it is of is one that gets
+ * captioned with the wrong name.
  */
-export default function Diagram2D({ runId, ligand, pose = 1, onResidues, onLines }) {
+export default function Diagram2D({
+  runId,
+  ligand,
+  ligandLabel,
+  ligands = [],
+  onSelectLigand,
+  modes = [],
+  compare = null,
+  onResidues,
+  onLines,
+}) {
   const [state, setState] = useState({ status: 'idle' })
   const [theme, setTheme] = useState('dark')
+  // Which pose is drawn, chosen here rather than inherited.
+  //
+  // This used to be whichever mode happened to sit first in the 3D
+  // view's tick list, on the other tab. Ticking a box over there
+  // silently redrew this figure, and picking any mode but the ranked one
+  // left the panel reading "No diagram for this pose" with nothing to say
+  // what had done it. The two views draw different numbers of poses --
+  // 3D overlays as many as you tick, this draws exactly one -- so they
+  // get a control each instead of one pretending to serve both.
+  const [pose, setPose] = useState(1)
   // How residues are chosen: the interactions ProLIF typed, or everything
   // within a distance of the pose. These answer different questions, so
   // the control says which is which rather than calling both "contacts".
@@ -35,13 +63,27 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues, onLines
   const [expanded, setExpanded] = useState(false)
   const [saved, setSaved] = useState('')
 
+  // Modes this compound has, and which of them analysis actually ran on.
+  // The server marks them; a picker built from the mode list alone would
+  // offer every mode and answer 404 for all but the ranked one.
+  const modeList = Array.isArray(modes) ? modes : []
+  const modesKey = modeList
+    .map((m) => `${m.mode}:${m.has_interactions ? 1 : 0}`)
+    .join(',')
+  const firstDrawable = modeList.find((m) => m.has_interactions)
+
   // A different compound is a different question, and its pose may not make
   // any of the types that were picked for the last one -- a filter carried
-  // across would show an empty diagram that looks like a finding.
+  // across would show an empty diagram that looks like a finding. The pose
+  // goes back to the best one analysis covers for the same reason: mode 4
+  // of the last compound says nothing about this one.
   useEffect(() => {
     setKinds(null)
     setShowKinds(false)
-  }, [ligand, runId])
+    setPose(firstDrawable ? firstDrawable.mode : 1)
+    // firstDrawable is derived from modesKey, which is in the list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ligand, runId, modesKey])
 
   const kindsKey = kinds ? kinds.join(',') : ''
 
@@ -83,29 +125,89 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues, onLines
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [runId, ligand, pose, theme, expanded, cutoff, kindsKey])
 
-  if (state.status === 'idle') {
+  // The pickers are rendered in every state, not only when a figure came
+  // back. They used to sit below an early return, so a pose that failed to
+  // draw replaced the controls with its own error -- including the control
+  // you would have used to pick a different pose.
+  const ready = state.status === 'ready'
+  const data = ready ? state.data : null
+
+  const picker = (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {ligands.length > 1 && (
+        <Select
+          value={ligandLabel || ''}
+          onChange={(event) => onSelectLigand && onSelectLigand(event.target.value)}
+          className="w-auto min-w-0 flex-1"
+          title="Which compound is drawn"
+        >
+          {ligands.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </Select>
+      )}
+      {modeList.length > 1 && (
+        <Select
+          value={pose}
+          onChange={(event) => setPose(Number(event.target.value))}
+          className="w-auto"
+          title="Which binding mode is drawn"
+        >
+          {modeList.map((mode) => (
+            <option
+              key={mode.mode}
+              value={mode.mode}
+              disabled={!mode.has_interactions}
+            >
+              {`Pose ${mode.mode}`}
+              {typeof mode.affinity === 'number'
+                ? ` · ${mode.affinity.toFixed(2)}`
+                : ''}
+              {mode.has_interactions ? '' : ' · not analysed'}
+            </option>
+          ))}
+        </Select>
+      )}
+    </div>
+  )
+
+  // Compare mode overlays several compounds' best poses in 3D while this
+  // panel can only draw one. Saying nothing left the two views showing
+  // different compounds side by side, each labelled only in its own
+  // corner, which is how a figure ends up captioned with the wrong name.
+  const mismatch = compare && compare.count > 0 && (
+    <Note tone="warn">
+      The 3D view is overlaying the best poses of {compare.count} compound
+      {compare.count === 1 ? '' : 's'}.{' '}
+      {compare.includesSelected
+        ? `This diagram is of ${ligandLabel} alone.`
+        : `${ligandLabel} is not one of them, so the two views are showing different compounds.`}
+    </Note>
+  )
+
+  if (!ready) {
     return (
-      <Empty title="No pose selected" icon="◇">
-        Choose a compound to see its contacts drawn in 2D.
-      </Empty>
-    )
-  }
-  if (state.status === 'loading') {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <Spinner label="Drawing interactions" />
+      <div className="flex h-full min-h-0 flex-col gap-2">
+        {picker}
+        {mismatch}
+        {state.status === 'loading' ? (
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner label="Drawing interactions" />
+          </div>
+        ) : state.status === 'error' ? (
+          <Empty title="No diagram for this pose" icon="◇">
+            {state.error}
+          </Empty>
+        ) : (
+          <Empty title="No pose selected" icon="◇">
+            Choose a compound to see its contacts drawn in 2D.
+          </Empty>
+        )}
       </div>
     )
   }
-  if (state.status === 'error') {
-    return (
-      <Empty title="No diagram for this pose" icon="◇">
-        {state.error}
-      </Empty>
-    )
-  }
-
-  const { data } = state
 
   async function download() {
     const name = `${ligand}-pose${pose}-interactions-${theme}.svg`
@@ -137,6 +239,8 @@ export default function Diagram2D({ runId, ligand, pose = 1, onResidues, onLines
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2">
+      {picker}
+      {mismatch}
       <div className="flex flex-wrap items-center gap-1.5">
         <KindFilter
           available={availableKinds}

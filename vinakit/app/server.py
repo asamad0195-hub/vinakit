@@ -1291,6 +1291,8 @@ def create_app(workspace: Optional[Path] = None):
         comparisons = poses_mod.compare_run_to_crystal(analysis)
         payload = analysis.as_dict()
         payload["comparisons"] = [c.as_dict() for c in comparisons]
+
+        _mark_drawable_modes(payload, directory)
         return payload
 
     @app.get("/api/runs/{run_id}/interactions")
@@ -2039,6 +2041,70 @@ def _coerce(value: str) -> Any:
         return text
 
 
+def _fold_name(name: str) -> str:
+    """One spelling for a ligand, whichever one the caller holds.
+
+    The pipeline writes a display name -- "gefitinib [protomer 2/2]" --
+    into the results table and the interaction matrix, and a
+    filesystem-safe form -- "gefitinib_protomer2of2" -- into every file
+    name. Folding "2of2" to "22" and dropping everything that is not a
+    letter or a digit brings the two together. Three callers need this and
+    each used to carry its own copy, which is how they drift apart.
+    """
+    folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
+    return re.sub(r"[^a-z0-9]+", "", folded)
+
+
+def _interaction_poses(directory: Path) -> set[tuple[str, int]]:
+    """Which (folded ligand, pose) pairs have an interaction SDF on disk.
+
+    `_find_pose_sdf` answers this for one pose, but whenever the literal
+    file name misses it falls back to listing and folding the whole
+    directory -- and it misses for every pose but the ones analysis ran
+    on. Asking it per mode therefore turns one pose list into a directory
+    listing per mode. This reads the folder once instead.
+
+    Both readings of a file name are recorded, because the trailing
+    "_out" is part of the pose-file convention and not of the ligand:
+    "x_out_pose1.sdf" is registered for "x" and for "x_out", so a ligand
+    that genuinely ends in "_out" is not missed.
+    """
+    folder = directory / "interactions"
+    if not folder.is_dir():
+        return set()
+    found: set[tuple[str, int]] = set()
+    for path in folder.glob("*.sdf"):
+        match = re.match(r"^(.*)_pose(\d+)$", path.stem)
+        if not match:
+            continue
+        head, number = match.group(1), int(match.group(2))
+        for spelling in {head, re.sub(r"_out$", "", head)}:
+            found.add((_fold_name(spelling), number))
+    return found
+
+
+def _mark_drawable_modes(payload: dict[str, Any], directory: Path) -> None:
+    """Flag the modes the 2D diagram can actually be drawn for.
+
+    Interaction analysis runs on a run's ranked poses, not on all nine of
+    every compound's, so a pose picker built from the mode list alone
+    offers eight options that answer 404 and one that works, with nothing
+    to tell them apart until you pick one. The run knows which is which,
+    so it says so here instead of leaving the client to find out by
+    asking.
+
+    The answer has to match `_find_pose_sdf`, which is what the diagram
+    endpoint goes on to use: a mode marked drawable that it cannot find is
+    an option that fails when picked, and one marked otherwise is a pose
+    hidden from the user though the figure exists.
+    """
+    drawable = _interaction_poses(directory)
+    for entry in payload.get("ligands", []):
+        key = _fold_name(entry.get("ligand", ""))
+        for mode in entry.get("modes", []):
+            mode["has_interactions"] = (key, mode.get("mode")) in drawable
+
+
 def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
     """The interaction SDF for one ligand's pose.
 
@@ -2066,14 +2132,10 @@ def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
         if candidate.exists():
             return candidate
 
-    def fold(name: str) -> str:
-        folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
-        return re.sub(r"[^a-z0-9]+", "", folded)
-
-    wanted = fold(ligand)
-    suffixes = (fold(f"_out_pose{pose}"), fold(f"_pose{pose}"))
+    wanted = _fold_name(ligand)
+    suffixes = (_fold_name(f"_out_pose{pose}"), _fold_name(f"_pose{pose}"))
     for path in sorted(folder.glob("*.sdf")):
-        stem = fold(path.stem)
+        stem = _fold_name(path.stem)
         for suffix in suffixes:
             if stem == wanted + suffix:
                 return path
@@ -2094,13 +2156,7 @@ def _residues_for_ligand(directory: Path, ligand: str) -> dict[str, list[str]]:
     if not types_csv.exists():
         return {}
 
-    def normalise(name: str) -> str:
-        # Fold "2of2" to "22" so the pose-file spelling of a protomer
-        # matches the display spelling "[protomer 2/2]" the matrix uses.
-        folded = re.sub(r"(\d+)\s*of\s*(\d+)", r"\1\2", str(name).lower())
-        return re.sub(r"[^a-z0-9]+", "", folded)
-
-    wanted = normalise(ligand)
+    wanted = _fold_name(ligand)
 
     with types_csv.open(newline="") as handle:
         rows = list(csv.reader(handle))
@@ -2114,7 +2170,7 @@ def _residues_for_ligand(directory: Path, ligand: str) -> dict[str, list[str]]:
     for row in rows[1:]:
         if not row:
             continue
-        if normalise(row[0]) != wanted:
+        if _fold_name(row[0]) != wanted:
             continue
         by_residue: dict[str, list[str]] = {}
         for residue, cell in zip(residues, row[1:]):

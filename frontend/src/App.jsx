@@ -699,6 +699,26 @@ function ResultsPage(props) {
   // lines the way a PyMOL distance object is.
   const [contactLines, setContactLines] = useState([])
 
+  // The compounds the 2D panel offers, in the order the table ranks them,
+  // under the display names the table shows. Picking one there sets the
+  // same selection the table does, so the table row, the 3D view, the
+  // modes list and the Properties page all move together -- one answer to
+  // "which compound am I looking at" rather than one per panel.
+  const rankedNames = useMemo(
+    () => (results?.rows || []).map((row) => row.ligand),
+    [results],
+  )
+
+  // What the 3D view is doing, for the 2D panel to compare itself against.
+  const compare = useMemo(() => {
+    if (!compareNames.length) return null
+    const key = normalise(selected || '')
+    return {
+      count: compareNames.length,
+      includesSelected: compareNames.some((name) => normalise(name) === key),
+    }
+  }, [compareNames, selected])
+
   if (loading) return <Spinner label="Opening run" />
   if (error) return <Note tone="bad">{error}</Note>
   if (!runId || !results) {
@@ -781,7 +801,11 @@ function ResultsPage(props) {
               <Diagram2D
                 runId={runId}
                 ligand={selectedPoses?.ligand || selected}
-                pose={shownModes[0] || 1}
+                ligandLabel={selected}
+                ligands={rankedNames}
+                onSelectLigand={onSelect}
+                modes={selectedPoses?.modes || []}
+                compare={compare}
                 onResidues={setContactResidues}
                 onLines={setContactLines}
               />
