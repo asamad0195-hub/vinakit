@@ -1295,6 +1295,38 @@ def create_app(workspace: Optional[Path] = None):
         _mark_drawable_modes(payload, directory)
         return payload
 
+    @app.get("/api/runs/{run_id}/log")
+    def run_log(run_id: str, limit: int = Query(3000)) -> dict[str, Any]:
+        """What the pipeline reported while this run was working.
+
+        The tail rather than the whole file: a screening run's log is
+        mostly per-ligand progress, and the decisions worth reading back
+        are at the ends. `truncated` says so rather than letting a cut
+        file read as a complete one.
+        """
+        limit = max(50, min(int(limit), 20000))
+        directory = run_dir(run_id)
+        newest = _newest_log(directory)
+        if newest is None:
+            return {"ok": False, "name": "", "lines": [], "truncated": False}
+        try:
+            text = newest.read_text(errors="replace")
+        except OSError as error:
+            return {
+                "ok": False,
+                "name": newest.name,
+                "lines": [],
+                "truncated": False,
+                "error": str(error),
+            }
+        lines = text.splitlines()
+        return {
+            "ok": True,
+            "name": newest.name,
+            "lines": lines[-limit:],
+            "truncated": len(lines) > limit,
+        }
+
     @app.get("/api/runs/{run_id}/interactions")
     def run_interactions(run_id: str) -> dict[str, Any]:
         directory = run_dir(run_id)
@@ -2039,6 +2071,25 @@ def _coerce(value: str) -> Any:
         return float(text)
     except ValueError:
         return text
+
+
+def _newest_log(directory: Path) -> Optional[Path]:
+    """The log a finished run left behind, if it left one.
+
+    The Progress page used to show "No run yet" for a run that had
+    finished -- its own log was on disk the whole time. That page is where
+    every automatic choice the pipeline made is reported, and a run's
+    choices are exactly what you want to read back weeks later when the
+    numbers need explaining. Losing them when the session ended made the
+    page useful only while you were already watching.
+    """
+    folder = directory / "logs"
+    if not folder.is_dir():
+        return None
+    files = [path for path in folder.glob("*.log") if path.is_file()]
+    if not files:
+        return None
+    return max(files, key=lambda path: path.stat().st_mtime)
 
 
 def _fold_name(name: str) -> str:

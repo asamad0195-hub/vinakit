@@ -7,7 +7,7 @@ import { Button, Checkbox, Empty, Field, Note, Panel, Select, Spinner, Verdict }
 // pipeline, because one is per ligand and the other per residue. The table
 // people want for a paper has both, so it is offered here as its own
 // download rather than left as a join to do by hand in a spreadsheet.
-function ContactsExport({ runId }) {
+export function ContactsExport({ runId }) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
@@ -194,7 +194,9 @@ export default function ConvertPanel({ runId }) {
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 xl:grid-cols-[24rem_minmax(0,1fr)]">
       <div className="flex min-h-0 flex-col gap-4">
-        <ContactsExport runId={runId} />
+        {/* The score-and-contacts export used to head this page. It is a
+            routine end to reading the ranked table, not a conversion
+            job, so it now sits with the table it exports. */}
         <Panel
           title="Files"
           subtitle={`${chosen.size} of ${total} selected`}

@@ -136,6 +136,10 @@ export const api = {
     }),
 
   // Publication figures.
+  // What a finished run wrote to its own log file, for the Progress page
+  // to show once the job that produced it is long over.
+  runLog: (runId) => request(`/api/runs/${encodeURIComponent(runId)}/log`),
+
   figureCatalogue: (runId) =>
     request(`/api/runs/${encodeURIComponent(runId)}/figures`),
   renderFigures: (runId, payload) =>

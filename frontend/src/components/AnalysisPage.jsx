@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
+import VariantPanel from './VariantPanel.jsx'
 import { Button, Checkbox, Empty, Field, Lightbox, Note, Panel, Select, Spinner, cx } from './ui'
 import { reveal, saveServerFile } from '../save.js'
 import { bestPoseScene } from '../pocketScene.js'
@@ -162,7 +163,12 @@ function MethodsPanel({ runId }) {
   )
 }
 
-export default function AnalysisPage({ runId }) {
+export default function AnalysisPage({
+  runId,
+  variants,
+  variantsError,
+  variantsLoading,
+}) {
   const [catalogue, setCatalogue] = useState(null)
   const [chosen, setChosen] = useState(() => new Set())
   const [format, setFormat] = useState('svg')
@@ -293,9 +299,25 @@ export default function AnalysisPage({ runId }) {
 
   return (
     <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 xl:grid-cols-[22rem_minmax(0,1fr)]">
-      {/* What to draw */}
-      <div className="flex min-h-0 flex-col gap-4">
+      {/* What to draw. This column scrolls rather than dividing itself
+          between its panels: once the receptor check joined methods,
+          figures and output here, a flex column squeezed the figure list
+          to a sliver. */}
+      <div className="min-h-0 space-y-4 overflow-y-auto pr-1">
         <MethodsPanel runId={runId} />
+        {/* The receptor check was a page of its own, restating a line the
+            methods paragraph above already carries. It is provenance for
+            this run, so it reads better beside the rest of it. */}
+        <Panel
+          title="Receptor check"
+          subtitle="The docked sequence against its reference"
+        >
+          <VariantPanel
+            data={variants}
+            loading={variantsLoading}
+            error={variantsError}
+          />
+        </Panel>
         <Panel
           title="Figures"
           subtitle={`${chosen.size} of ${available.length} selected`}
@@ -313,8 +335,8 @@ export default function AnalysisPage({ runId }) {
               </Button>
             </div>
           }
-          className="min-h-0 flex-1"
-          bodyClass="p-2"
+          className="shrink-0"
+          bodyClass="p-2 max-h-[22rem] overflow-auto"
         >
           <div className="space-y-0.5">
             {available.map((figure) => (

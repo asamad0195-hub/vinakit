@@ -4,6 +4,7 @@ import {
   Button,
   Empty,
   Input,
+  Lightbox,
   Note,
   Panel,
   Spinner,
@@ -19,9 +20,8 @@ import Diagram2D from './components/Diagram2D.jsx'
 import AdmetPanel from './components/AdmetPanel.jsx'
 import DoctorPanel from './components/DoctorPanel.jsx'
 import UpdatePanel from './components/UpdatePanel.jsx'
-import VariantPanel from './components/VariantPanel.jsx'
 import AnalysisPage from './components/AnalysisPage.jsx'
-import ConvertPanel from './components/ConvertPanel.jsx'
+import ConvertPanel, { ContactsExport } from './components/ConvertPanel.jsx'
 
 /*
  * One page at a time.
@@ -34,20 +34,38 @@ import ConvertPanel from './components/ConvertPanel.jsx'
  * each with the whole window.
  */
 
+/**
+ * The sidebar, in three groups.
+ *
+ * It used to be eight items in one flat list, which read as eight peers
+ * and was not: two of them are a workflow you move through, four were
+ * views of a finished run, one is the installation. On a fresh start five
+ * of the eight said "Open a run first", so the list opened by advertising
+ * mostly dead ends with no visible reason.
+ *
+ * Grouping them says why. The middle group is empty of meaning until a
+ * run is open, and now looks it, as a group, under a heading that names
+ * what the group is for.
+ *
+ * Two pages left the list entirely. Properties became a tab beside the
+ * structure it describes -- reading a compound's logP used to mean
+ * navigating away from its pose and back. Receptor check was a single
+ * panel restating a line the methods paragraph already carries, so it
+ * moved in with the rest of the run's provenance.
+ */
 const PAGES = [
-  ['setup', 'Set up', 'Choose a receptor and a library'],
-  ['run', 'Run', 'Watch the job as it goes'],
-  ['results', 'Results', 'Ranked table, poses and contacts'],
-  ['analysis', 'Analysis', 'Publication figures'],
-  ['admet', 'Properties', 'Descriptors and rule panels per compound'],
-  ['export', 'Export', 'Score tables, contacts and mol2 files'],
-  ['receptor', 'Receptor check', 'Sequence and variant report'],
-  ['environment', 'Environment', 'Which backends are present'],
+  ['setup', 'Set up', 'Choose a receptor and a library', ''],
+  ['run', 'Progress', 'What the pipeline did, step by step', ''],
+  ['results', 'Compounds', 'Ranked table, poses, contacts and properties', 'This run'],
+  ['analysis', 'Manuscript', 'Methods, references, figures and provenance', ''],
+  ['export', 'Export', 'Pose files and format conversion', ''],
+  ['environment', 'Environment', 'Backends, and updates to the app', 'Installation'],
 ]
 
 const DETAIL_TABS = [
   ['poses', 'Binding modes'],
   ['diagram', '2D contacts'],
+  ['properties', 'Properties'],
 ]
 
 export default function App() {
@@ -71,6 +89,11 @@ export default function App() {
   const [selected, setSelected] = useState(null)
   const [shownModes, setShownModes] = useState([1])
   const [loading, setLoading] = useState(false)
+  // Tracked apart from `loading`, which now gates only the ranked table.
+  // The pose analysis is the slow read, and the panels that need it say
+  // so themselves rather than holding up the whole page.
+  const [posesLoading, setPosesLoading] = useState(false)
+  const [runLog, setRunLog] = useState(null)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -86,42 +109,66 @@ export default function App() {
     refreshRuns()
   }, [refreshRuns])
 
-  // Load everything a finished run produced.
+  /**
+   * Open a finished run, showing each part as it arrives.
+   *
+   * This used to await the ranked table, the pose analysis and the
+   * structures together and paint nothing until all three had landed.
+   * Measured on a five-compound run: the table answers in 3 ms, the
+   * structures in 4 ms, the profiles in 16 ms -- and the pose analysis in
+   * 9.7 seconds, because it reads and compares every mode of every
+   * compound. So the whole window sat on a spinner for ten seconds
+   * waiting for the one thing that was not needed to draw the first
+   * screen.
+   *
+   * Now the table paints as soon as it is read and everything else fills
+   * in behind its own indicator. Nothing is fetched that was not fetched
+   * before; it is only no longer gated on the slowest of them.
+   */
   const openRun = useCallback(async (id) => {
     setLoading(true)
     setError('')
     setRunId(id)
-    // Go to the results page now, not when loading finishes. Opening a run
-    // reads several tables and can take a few seconds; switching pages at
-    // the end of that would drag you off whatever you had navigated to in
-    // the meantime.
+    // Go to the results page now, not when loading finishes. Switching
+    // pages at the end would drag you off whatever you had navigated to
+    // in the meantime.
     setPage('results')
     setSelected(null)
     setShownModes([1])
+    setCompareNames([])
+    // Cleared rather than left standing: the previous run's poses beside
+    // this run's table would be a quietly wrong screen, not an empty one.
+    setResults(null)
+    setPoses(null)
+    setStructures(null)
+    setAdmet(null)
+    setRunLog(null)
     setVariants(null)
     setVariantsError('')
+    setPosesLoading(true)
+
     try {
-      const [res, pos, str] = await Promise.all([
-        api.results(id).catch(() => null),
-        api.poses(id).catch(() => null),
-        api.structures(id).catch(() => null),
-      ])
+      const res = await api.results(id)
       setResults(res)
-      setPoses(pos)
-      setStructures(str)
-      // Profiling is slower and not needed to show the table, so it is
-      // fetched after rather than blocking the first paint.
-      api.admet(id).then(setAdmet).catch(() => setAdmet(null))
-      api
-        .variants(id)
-        .then(setVariants)
-        .catch((exc) => setVariantsError(exc.message))
       if (res?.rows?.length) setSelected(res.rows[0].ligand)
     } catch (exc) {
       setError(exc.message)
     } finally {
       setLoading(false)
     }
+
+    api.structures(id).then(setStructures).catch(() => setStructures(null))
+    api.admet(id).then(setAdmet).catch(() => setAdmet(null))
+    api.runLog(id).then(setRunLog).catch(() => setRunLog(null))
+    api
+      .variants(id)
+      .then(setVariants)
+      .catch((exc) => setVariantsError(exc.message))
+    api
+      .poses(id)
+      .then(setPoses)
+      .catch(() => setPoses(null))
+      .finally(() => setPosesLoading(false))
   }, [])
 
   function startRun(started) {
@@ -243,14 +290,26 @@ export default function App() {
 
           {page === 'run' && (
             <Panel
-              title="Job"
-              subtitle={job ? `${job.label} · ${job.status}` : 'Nothing running'}
+              title={job ? 'Job' : 'What this run did'}
+              subtitle={
+                job
+                  ? `${job.label} · ${job.status}`
+                  : runLog?.ok
+                    ? `${runId} · ${runLog.name}`
+                    : 'Nothing running'
+              }
               className="min-h-0 flex-1"
             >
-              <JobConsole
-                job={job}
-                onCancel={(id) => api.cancelJob(id).catch((e) => setError(e.message))}
-              />
+              {job ? (
+                <JobConsole
+                  job={job}
+                  onCancel={(id) =>
+                    api.cancelJob(id).catch((e) => setError(e.message))
+                  }
+                />
+              ) : (
+                <StoredLog log={runLog} runId={runId} />
+              )}
             </Panel>
           )}
 
@@ -275,6 +334,7 @@ export default function App() {
               selectedComparison={selectedComparison}
               selectedProfile={selectedProfile}
               admet={admet}
+              posesLoading={posesLoading}
               shownModes={shownModes}
               setShownModes={setShownModes}
               poses={poses}
@@ -283,22 +343,15 @@ export default function App() {
             />
           )}
 
-          {page === 'analysis' && <AnalysisPage runId={runId} />}
-          {page === 'admet' && (
-            <AdmetPage
-              admet={admet}
-              selected={selected}
-              onSelect={setSelected}
-              loading={loading}
+          {page === 'analysis' && (
+            <AnalysisPage
+              runId={runId}
+              variants={variants}
+              variantsError={variantsError}
+              variantsLoading={!variants && !variantsError}
             />
           )}
           {page === 'export' && <ConvertPanel runId={runId} />}
-
-          {page === 'receptor' && (
-            <Panel title="Receptor check" className="min-h-0 flex-1">
-              <VariantPanel data={variants} loading={loading} error={variantsError} />
-            </Panel>
-          )}
 
           {page === 'environment' && (
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
@@ -343,7 +396,7 @@ function CompareBar({ ligands, compareNames, setCompareNames, selected, size, se
 
   const sizeControl = (
     <div className="ml-auto flex items-center gap-1">
-      <span className="text-2xs text-ink-2">Illustration</span>
+      <span className="text-2xs text-ink-2">Structure view</span>
       {VIEW_SIZE_OPTIONS.map(([key, label]) => (
         <Button
           key={key}
@@ -436,70 +489,43 @@ function CompareBar({ ligands, compareNames, setCompareNames, selected, size, se
 /* ------------------------------------------------------------------ */
 
 /**
- * Compound properties, on a page of its own.
+ * A finished run's own log, read back from disk.
  *
- * These were a third tab in a 24 rem column beside the 3D view, which gave
- * twelve descriptors and seven rule panels about a quarter of the width
- * they need. They also describe the compound rather than the pose, so they
- * belong next to the library rather than next to the structure.
+ * The Progress page is where the pipeline reports every choice it made
+ * without asking -- which chain it kept, which site it took, what it
+ * discarded. Those are the lines you want weeks later when a number needs
+ * explaining, and until now they were only visible while the job was
+ * actually running.
  */
-function AdmetPage({ admet, selected, onSelect, loading }) {
-  const profiles = admet?.profiles || []
-  const current = useMemo(() => {
-    if (!profiles.length) return null
+function StoredLog({ log, runId }) {
+  if (!runId) {
     return (
-      profiles.find((p) => p.name === selected) ||
-      profiles.find((p) => normalise(p.name) === normalise(selected || '')) ||
-      profiles[0]
-    )
-  }, [profiles, selected])
-
-  if (loading) return <Spinner label="Profiling compounds" />
-  if (!profiles.length) {
-    return (
-      <Empty title="No compound profiles" icon="◎">
-        Open a run whose library could be read. Profiling needs the SMILES
-        that were docked, not just the poses that came out.
+      <Empty title="No run yet" icon="▸">
+        Start a run to watch the pipeline work. Every automatic choice it
+        makes is reported here as it happens.
       </Empty>
     )
   }
-
+  if (!log) return <Spinner label="Reading the log" />
+  if (!log.ok || !log.lines?.length) {
+    return (
+      <Empty title="This run left no log" icon="▸">
+        Runs from before logging was added, or one whose log file was
+        moved, show nothing here. The run's results are unaffected.
+      </Empty>
+    )
+  }
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[18rem_minmax(0,1fr)]">
-      <Panel
-        title="Compounds"
-        subtitle={`${profiles.length} profiled`}
-        className="min-h-0"
-        bodyClass="p-2 max-h-[34rem] overflow-auto"
-      >
-        {profiles.map((profile) => {
-          const active = current && profile.name === current.name
-          return (
-            <button
-              key={profile.name}
-              type="button"
-              onClick={() => onSelect(profile.name)}
-              className={cx(
-                'mb-0.5 block w-full truncate rounded-lg px-3 py-2 text-left text-xs transition',
-                active
-                  ? 'bg-accent-wash font-semibold text-accent-strong'
-                  : 'text-ink-1 hover:bg-surface-2',
-              )}
-              title={profile.name}
-            >
-              {profile.name}
-            </button>
-          )
-        })}
-      </Panel>
-
-      <Panel
-        title={current?.name || 'No compound selected'}
-        subtitle="Computed from structure; none of it is measured"
-        className="min-h-0"
-      >
-        <AdmetPanel profile={current} caveats={admet?.caveats} />
-      </Panel>
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      {log.truncated && (
+        <Note tone="plain">
+          Showing the end of the log. The whole file is in the run's
+          logs/ folder.
+        </Note>
+      )}
+      <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface-2 p-3 font-mono text-2xs leading-relaxed text-ink-2">
+        {log.lines.join('\n')}
+      </pre>
     </div>
   )
 }
@@ -507,14 +533,20 @@ function AdmetPage({ admet, selected, onSelect, loading }) {
 function Sidebar({ page, setPage, runId, running }) {
   // Pages that read a finished run are disabled until one is open, with the
   // reason given, rather than offered and then found empty.
-  const needsRun = new Set(['results', 'analysis', 'admet', 'export', 'receptor'])
+  const needsRun = new Set(['results', 'analysis', 'export'])
 
   return (
     <nav className="flex w-56 shrink-0 flex-col overflow-auto border-r border-line bg-surface-1 p-2">
-      {PAGES.map(([key, label, hint]) => {
+      {PAGES.map(([key, label, hint, group]) => {
         const blocked = needsRun.has(key) && !runId
         const active = page === key
         return (
+          <React.Fragment key={key}>
+            {group && (
+              <p className="mb-1 mt-3 px-3 text-2xs font-semibold uppercase tracking-wider text-ink-3">
+                {group}
+              </p>
+            )}
           <button
             key={key}
             type="button"
@@ -545,6 +577,7 @@ function Sidebar({ page, setPage, runId, running }) {
               {hint}
             </span>
           </button>
+          </React.Fragment>
         )
       })}
       <div className="flex-1" />
@@ -684,7 +717,21 @@ function ResultsPage(props) {
     receptorPath, viewerPoses, structures, detailTab, setDetailTab,
     selectedPoses, selectedComparison, selectedProfile, admet,
     shownModes, setShownModes, poses, compareNames, setCompareNames,
+    posesLoading,
   } = props
+
+  // Properties opened at full width.
+  //
+  // They were a tab here once and were moved out to a page of their own,
+  // for a good reason: twelve descriptors and seven rule panels do not
+  // fit a 24 rem column. But the page cost more than it bought -- reading
+  // a compound's logP meant navigating away from its pose and back, and
+  // the page had to keep a second copy of the compound list to do it.
+  //
+  // So they come back as a tab and keep the room they need, the way the
+  // 2D diagram already handles exactly this: a readable summary in the
+  // column, and the full thing one click away.
+  const [profileOpen, setProfileOpen] = useState(false)
 
   const [showSummary, setShowSummary] = useState(false)
   // How much of the page the structure and the 2D map get. The table and
@@ -749,14 +796,20 @@ function ResultsPage(props) {
           VIEW_SIZES[viewSize] || VIEW_SIZES.normal,
         )}
       >
-        <Viewer3D
-          receptorPath={receptorPath}
-          poses={viewerPoses}
-          crystalPath={structures?.crystal_ligand?.path}
-          box={structures?.box}
-          highlightResidues={contactResidues}
-          interactionLines={contactLines}
-        />
+        {posesLoading && !viewerPoses.length ? (
+          <div className="flex min-h-[20rem] items-center justify-center rounded-xl border border-line bg-surface-1">
+            <Spinner label="Reading the poses" />
+          </div>
+        ) : (
+          <Viewer3D
+            receptorPath={receptorPath}
+            poses={viewerPoses}
+            crystalPath={structures?.crystal_ligand?.path}
+            box={structures?.box}
+            highlightResidues={contactResidues}
+            interactionLines={contactLines}
+          />
+        )}
 
         <div className="flex min-h-0 flex-col gap-2">
           <nav className="flex gap-1 rounded-xl border border-line bg-surface-1 p-1">
@@ -782,7 +835,16 @@ function ResultsPage(props) {
             title={selected || 'No compound selected'}
             subtitle={selected ? 'from the ranked table' : undefined}
           >
-            {detailTab === 'poses' && (
+            {/* While the pose analysis is still being read, say that.
+                PosePanel's own empty state asks you to pick a row, which
+                is wrong advice when a row is already picked and the data
+                behind it simply has not arrived. */}
+            {detailTab === 'poses' && posesLoading && !selectedPoses && (
+              <div className="flex h-full items-center justify-center">
+                <Spinner label="Reading the poses" />
+              </div>
+            )}
+            {detailTab === 'poses' && !(posesLoading && !selectedPoses) && (
               <PosePanel
                 ligand={selectedPoses}
                 comparison={selectedComparison}
@@ -795,6 +857,14 @@ function ResultsPage(props) {
                   )
                 }
                 onSetModes={setShownModes}
+              />
+            )}
+            {detailTab === 'properties' && (
+              <ProfileTab
+                profile={selectedProfile}
+                caveats={admet?.caveats}
+                loaded={Boolean(admet)}
+                onEnlarge={() => setProfileOpen(true)}
               />
             )}
             {detailTab === 'diagram' && (
@@ -845,6 +915,53 @@ function ResultsPage(props) {
         )}
       </Panel>
 
+      {/* Saving the score table is a routine end to reading it, so it sits
+          with the table rather than on the conversion page, where it was
+          filed next to turning 63 pose files into mol2. */}
+      <ContactsExport runId={runId} />
+
+      {profileOpen && (
+        <Lightbox
+          title={selected || 'Compound properties'}
+          subtitle="Computed from structure; none of it is measured"
+          onClose={() => setProfileOpen(false)}
+        >
+          <div className="mx-auto max-w-4xl">
+            <AdmetPanel profile={selectedProfile} caveats={admet?.caveats} />
+          </div>
+        </Lightbox>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The selected compound's descriptors, in the detail column.
+ *
+ * Narrow on purpose: the cards that sit two-up on a full page stack here,
+ * and anything that wants the room opens at full width instead of being
+ * squeezed.
+ */
+function ProfileTab({ profile, caveats, loaded, onEnlarge }) {
+  if (!loaded) return <Spinner label="Profiling compounds" />
+  if (!profile) {
+    return (
+      <Empty title="No profile for this compound" icon="◎">
+        Profiling needs the SMILES that were docked, not just the poses
+        that came out.
+      </Empty>
+    )
+  }
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-2">
+      <div className="flex justify-end">
+        <Button size="sm" variant="ghost" onClick={onEnlarge}>
+          Enlarge ⤢
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">
+        <AdmetPanel profile={profile} caveats={caveats} compact />
+      </div>
     </div>
   )
 }

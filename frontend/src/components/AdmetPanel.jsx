@@ -35,7 +35,7 @@ const RULE_ROWS = [
  * substructure flag. None of them is a predicted ADMET endpoint, and the
  * panel says so rather than letting the heading imply otherwise.
  */
-export default function AdmetPanel({ profile, caveats = [] }) {
+export default function AdmetPanel({ profile, caveats = [], compact = false }) {
   if (!profile) {
     return (
       <Empty title="Select a compound" icon="◈">
@@ -57,7 +57,7 @@ export default function AdmetPanel({ profile, caveats = [] }) {
       </Note>
 
       <Section title="Absorption and distribution rules">
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className={cx('grid gap-2', compact ? '' : 'sm:grid-cols-2')}>
           <RegionCard
             label="GI absorption"
             value={r.gi_absorption?.value}
