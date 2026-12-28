@@ -85,6 +85,18 @@ _PLIP_MAP = {
 }
 
 
+class InteractionError(RuntimeError):
+    """The analysis could not run, as distinct from finding nothing.
+
+    The difference matters more here than the usual exception would
+    suggest. A pose that touches no residue and a receptor that could not
+    be parsed both yield an empty fingerprint, and reporting the second as
+    the first produces an interaction plot that is blank, plausible and
+    wrong. Anything that prevents the analysis from running raises; only a
+    genuine absence of contacts returns empty.
+    """
+
+
 @dataclass
 class InteractionSet:
     """Interactions for one pose."""
@@ -148,6 +160,91 @@ def choose_backend(preference: str = "auto") -> str:
 # ---------------------------------------------------------------------------
 # ProLIF
 # ---------------------------------------------------------------------------
+
+
+def prolif_safe_receptor(
+    receptor_pdb: Path, work_dir: Path
+) -> tuple[Path, int]:
+    """A copy of the receptor whose residue numbers ProLIF can store.
+
+    ProLIF keeps residue numbers in a ``numpy.uint32`` array, so a
+    negative one raises ``OverflowError: Python integer -16 out of bounds
+    for uint32`` while the molecule is being built. Both perception
+    routes build a ``prolif.Molecule``, so both fail, and the analysis
+    then reports no interactions at all.
+
+    Negative residue numbers are not a defect in the structure. They are
+    how crystallographers number anything ahead of the native sequence,
+    typically an expression tag: 6YUN numbers its His6 tag and linker -16
+    to 0 on chain B. Such a tag is resolved in a large number of PDB
+    entries, and in every one of them the whole interaction analysis
+    would silently come back empty.
+
+    Dropping those residues is not an option either. The tag is part of
+    the crystal and can contact the ligand -- in the 6YUN blind-docking
+    run the ligand sits at the dimer interface near chain B -- so
+    discarding them would quietly change the answer.
+
+    Instead every residue is shifted by one constant so the lowest
+    becomes 1, and the shift is returned so reported labels can be moved
+    back to the crystal numbering. The original file is handed back
+    untouched when nothing needs shifting, which is the common case.
+    """
+    receptor_pdb = Path(receptor_pdb)
+    lowest: Optional[int] = None
+    for line in receptor_pdb.read_text().splitlines():
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        try:
+            number = int(line[22:26])
+        except ValueError:
+            continue
+        if lowest is None or number < lowest:
+            lowest = number
+
+    if lowest is None or lowest >= 1:
+        return receptor_pdb, 0
+
+    shift = 1 - lowest
+    work_dir = Path(work_dir)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    shifted = work_dir / f"{receptor_pdb.stem}_renumbered.pdb"
+
+    out = []
+    for line in receptor_pdb.read_text().splitlines():
+        if line.startswith(("ATOM", "HETATM")):
+            try:
+                number = int(line[22:26])
+            except ValueError:
+                out.append(line)
+                continue
+            # Column-exact: resSeq is columns 23-26, and a wider field
+            # would run into the insertion code at 27.
+            out.append(f"{line[:22]}{number + shift:>4}{line[26:]}")
+        else:
+            out.append(line)
+    shifted.write_text("\n".join(out) + "\n")
+
+    log.info(
+        "renumbered %s residues by +%d for interaction analysis: the lowest "
+        "was %d, and ProLIF cannot store a negative residue number "
+        "(reported labels are shifted back to the crystal numbering)",
+        receptor_pdb.name,
+        shift,
+        lowest,
+    )
+    return shifted, shift
+
+
+def _unshift_label(label: str, shift: int) -> str:
+    """Put a label back on the crystal's own numbering."""
+    if not shift:
+        return label
+    match = re.match(r"^([A-Za-z0-9]+):(-?\d+)([A-Za-z]?)$", label)
+    if not match:
+        return label
+    chain, number, icode = match.groups()
+    return f"{chain}:{int(number) - shift}{icode}"
 
 
 def _protein_molecule(receptor_pdb: Path, result: "InteractionSet"):
@@ -246,9 +343,21 @@ def analyse_prolif(
 
     result = InteractionSet(ligand_name=ligand_name, backend="prolif")
 
-    protein_mol, how = _protein_molecule(receptor_pdb, result)
+    safe_pdb, shift = prolif_safe_receptor(
+        receptor_pdb, Path(pose_sdf).parent
+    )
+    protein_mol, how = _protein_molecule(safe_pdb, result)
     if protein_mol is None:
-        return result
+        # Not an empty result. The receptor could not be read at all, and
+        # returning a bare InteractionSet here would be indistinguishable
+        # from a pose that genuinely touches nothing -- the caller would
+        # write "no interactions to tabulate" and no output file would
+        # carry any sign that the analysis never ran. Raising puts it in
+        # front of the caller's warning handler instead.
+        reason = result.notes[-1] if result.notes else "reason not recorded"
+        # The note already reads "receptor could not be read for
+        # analysis: ...", so do not say it twice.
+        raise InteractionError(reason)
     log.debug("protein perceived via %s", how)
 
     supplier = prolif.sdf_supplier(str(pose_sdf))
@@ -272,7 +381,7 @@ def analyse_prolif(
         if not frame[column].any():
             continue
         canonical = _PROLIF_MAP.get(str(interaction), str(interaction).lower())
-        label = _normalise_residue_label(str(residue))
+        label = _unshift_label(_normalise_residue_label(str(residue)), shift)
         result.by_residue.setdefault(label, set()).add(canonical)
 
     return result
