@@ -135,7 +135,14 @@ def test_unreadable_receptor_raises_rather_than_returning_empty(tmp_path):
     """The distinction this whole module turns on.
 
     An empty result and a failed analysis must not look alike.
+
+    Needs ProLIF. Without it ``deps.require`` raises MissingDependency
+    before the code under test is reached, so the test would fail for a
+    reason that says nothing about the behaviour it checks. Everything
+    else in this file is pure and runs anywhere, which is why only this
+    one is conditional.
     """
+    pytest.importorskip("prolif", reason="ProLIF is not installed")
     broken = tmp_path / "broken.pdb"
     broken.write_text("ATOM      1  ?? ???  ? 9999      nan nan nan\nEND\n")
     pose = tmp_path / "pose.sdf"
