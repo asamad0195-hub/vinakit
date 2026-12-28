@@ -52,13 +52,19 @@ jobs:
       # path and never activates, because that is exactly what the
       # installer, the Start Menu shortcut and the app launcher all do.
       # Activating here would hide the very thing being tested.
+      # Written with an explicit errorlevel test and an explicit exit,
+      # because `echo` is one of the cmd builtins that does NOT reset
+      # ERRORLEVEL: an `A && (...) || echo ok` form leaves findstr's 1 in
+      # place and the step fails having just printed that all is well.
       - name: Confirm the test condition actually holds
         run: |
-          echo PATH is:
-          echo %PATH% | findstr /C:"envs\vinakit\Library\bin" && (
+          echo %PATH% | findstr /C:"envs\vinakit\Library\bin" >nul
+          if %errorlevel%==0 (
             echo FAIL: Library\bin is on PATH, so this job cannot test the fault
             exit /b 1
-          ) || echo good: Library\bin is NOT on PATH, which is the condition to test
+          )
+          echo good: Library\bin is NOT on PATH, which is the condition to test
+          exit /b 0
 
       - name: BLAS must be reachable without activation
         run: |
