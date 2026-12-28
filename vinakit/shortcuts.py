@@ -105,6 +105,55 @@ def _macos_applications_dir() -> Path:
     return user
 
 
+LSREGISTER = (
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks"
+    "/LaunchServices.framework/Support/lsregister"
+)
+
+
+def _register_with_launch_services(bundle: Path) -> tuple[str, bool, str]:
+    """Tell macOS the bundle exists.
+
+    Writing a valid .app is not enough to make it appear. macOS finds
+    applications through the Launch Services database, which is updated
+    when something is installed the usual way -- dragged in, or unpacked
+    by an installer. A bundle created in place by a script is not
+    announced to anyone, so it can sit in /Applications complete and
+    correct while Spotlight, Launchpad and the Applications list in
+    Finder all fail to show it. Opening it by full path works, which
+    makes the failure look like the bundle is fine and the user is
+    mistaken.
+
+    lsregister is the supported way to register one. It ships with
+    macOS at a path that has been stable for many releases, but it is
+    not a public API, so a missing or changed binary is reported and
+    not treated as a failure: the bundle is still there, and the system
+    will index it on its own eventually.
+    """
+    tool = Path(LSREGISTER)
+    if not tool.exists():
+        return (
+            "could not announce it to macOS: lsregister is not at the "
+            "expected path, so it may take a while to appear in Launchpad",
+            True,
+            str(tool),
+        )
+    try:
+        finished = subprocess.run(
+            [str(tool), "-f", str(bundle)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return ("could not announce it to macOS", True, str(error))
+    if finished.returncode != 0:
+        detail = (finished.stderr or finished.stdout or "").strip()
+        return ("could not announce it to macOS", True, detail[:200])
+    return ("announced it to macOS, so it shows in Launchpad and Spotlight", True, "")
+
+
 def _create_macos(command: Path, desktop: bool) -> dict:
     steps: list[tuple[str, bool, str]] = []
     bundle = _macos_applications_dir() / f"{APP_NAME}.app"
@@ -151,6 +200,7 @@ def _create_macos(command: Path, desktop: bool) -> dict:
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
 
         steps.append((f"added {bundle} to the application list", True, ""))
+        steps.append(_register_with_launch_services(bundle))
         if not icon:
             steps.append(
                 ("no icon was packaged, so it uses the generic one", True, "")
