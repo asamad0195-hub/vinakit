@@ -135,7 +135,7 @@ if (-not $conda) {
     Write-Info "Miniforge is the smallest one, and it defaults to conda-forge,"
     Write-Info "which is the only channel carrying this whole stack as binaries."
     $target = "$env:USERPROFILE\miniforge3"
-    if (-not (Confirm-Step "Install Miniforge to $target?")) {
+    if (-not (Confirm-Step "Install Miniforge to ${target}?")) {
         Stop-Install "conda is required. Install Miniforge yourself and re-run: https://github.com/conda-forge/miniforge"
     }
 
@@ -270,9 +270,15 @@ Write-Host "  Start the app:      $py -m vinakit app"
 Write-Host "  Command line:       $py -m vinakit --help"
 Write-Host "  Check for updates:  $py -m vinakit update"
 Write-Host ""
-Write-Host "  Or, once conda is wired into your shell:"
-Write-Host "      conda activate $Name"
-Write-Host "      vinakit app"
+Write-Host "  From any shell, without activating:"
+Write-Host "      conda.bat run -n $Name vinakit app"
+Write-Host ""
+Write-Host "  'conda activate $Name' also works, but only once conda has been"
+Write-Host "  wired into your shell AND PowerShell's execution policy permits"
+Write-Host "  conda's hook script. Where it does not, activation fails quietly"
+Write-Host "  and plain 'python' falls through to whichever Python is on PATH,"
+Write-Host "  which is the mix-up this installer exists to avoid."
+Write-Host "  'conda.bat run' is not affected by execution policy."
 Write-Host ""
 
 if ($doctorStatus -ne 0) {

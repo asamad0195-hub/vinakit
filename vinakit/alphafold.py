@@ -155,13 +155,26 @@ class AlphaFoldModel:
             f"  mean pLDDT {self.mean_plddt:.1f} ({band(self.mean_plddt)})",
             (
                 "  per-residue confidence: "
-                f"{self.fraction_very_high:.0%} very high, "
-                f"{self.fraction_confident:.0%} confident, "
-                f"{self.fraction_low:.0%} low, "
-                f"{self.fraction_very_low:.0%} very low"
+                f"{_pct(self.fraction_very_high)}% very high, "
+                f"{_pct(self.fraction_confident)}% confident, "
+                f"{_pct(self.fraction_low)}% low, "
+                f"{_pct(self.fraction_very_low)}% very low"
             ),
         ]
         return [line for line in lines if line]
+
+
+def _pct(fraction: float) -> int:
+    """A fraction as whole per cent, rounding halves up.
+
+    Python's format rounds a half to the nearest even number, so 0.065
+    formats as 6% while the interface, which rounds in JavaScript, shows
+    7% for the same number. The discrepancy is one per cent and entirely
+    cosmetic, but two views of one figure disagreeing invites the
+    question of which is wrong, and the answer -- neither, they round
+    differently -- is not worth anyone's time to rediscover.
+    """
+    return int(fraction * 100 + 0.5)
 
 
 def _request(url: str, *, timeout: float) -> bytes:

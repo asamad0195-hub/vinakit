@@ -56,16 +56,30 @@ def _steps_result(steps: list[tuple[str, bool, str]], error: str = "") -> dict:
 def launcher_command() -> Optional[Path]:
     """The ``vinakit-app`` executable belonging to this interpreter.
 
-    It sits beside the interpreter: in ``Scripts`` on Windows, ``bin``
-    everywhere else. Finding it by absolute path rather than through PATH is
-    what lets a shortcut work without the environment being activated.
+    Finding it by absolute path rather than through PATH is what lets a
+    shortcut work without the environment being activated.
+
+    Where to look differs by platform, and not in the way "beside the
+    interpreter" suggests. On Linux and macOS the interpreter and the
+    console scripts share ``bin``, so the interpreter's own directory is
+    the answer. On Windows ``python.exe`` sits at the root of the
+    environment while console scripts go to ``Scripts``, one level down,
+    so the interpreter's directory holds no launcher at all. Looking only
+    there found nothing on Windows and then blamed the user for not
+    installing the app extra they had in fact installed.
     """
     directory = Path(sys.executable).resolve().parent
-    names = ("vinakit-app.exe", "vinakit-app") if os.name == "nt" else ("vinakit-app",)
-    for name in names:
-        candidate = directory / name
-        if candidate.is_file():
-            return candidate
+    if os.name == "nt":
+        directories = (directory / "Scripts", directory)
+        names = ("vinakit-app.exe", "vinakit-app")
+    else:
+        directories = (directory,)
+        names = ("vinakit-app",)
+    for where in directories:
+        for name in names:
+            candidate = where / name
+            if candidate.is_file():
+                return candidate
     # A --user or otherwise unusual install may have put it on PATH only.
     found = shutil.which("vinakit-app")
     return Path(found) if found else None

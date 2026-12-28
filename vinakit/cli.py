@@ -1213,7 +1213,15 @@ def cmd_figures(args) -> int:
         else:
             print(f"  {result['key']}: {result['error']}", file=sys.stderr)
 
-    return 0 if all(r["ok"] for r in results) else 1
+    # A panel skipped for want of data is not an error. Exiting non-zero
+    # when four of seven figures were drawn, because three needed more
+    # ligands than the library has, reports failure for a run that did
+    # everything it could. A genuine render failure still exits 1.
+    broke = [r for r in results if not r["ok"] and not r.get("skipped")]
+    drawn = [r for r in results if r["ok"]]
+    if broke:
+        return 1
+    return 0 if drawn else 1
 
 
 def cmd_known(args) -> int:

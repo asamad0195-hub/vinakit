@@ -917,16 +917,21 @@ def render(
             try:
                 figure, caption = spec.builder(data, plt)
             except FigureError as exc:
+                # Not a failure: this panel needs data the run does not
+                # have, which is a fact about the library rather than
+                # something that went wrong. A two-ligand screen cannot
+                # have a property-space plot and does not want to be told
+                # it failed to draw one.
                 results.append(
                     {"key": key, "title": spec.title, "ok": False,
-                     "error": str(exc)}
+                     "skipped": True, "error": str(exc)}
                 )
                 continue
             except Exception as exc:  # a malformed table, most likely
                 log.exception("figure %s failed", key)
                 results.append(
                     {"key": key, "title": spec.title, "ok": False,
-                     "error": f"{type(exc).__name__}: {exc}"}
+                     "skipped": False, "error": f"{type(exc).__name__}: {exc}"}
                 )
                 continue
 
