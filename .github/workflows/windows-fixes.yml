@@ -41,7 +41,7 @@ jobs:
       - name: Install the packages the fault needs
         shell: bash -el {0}
         run: |
-          conda install -y -c conda-forge numpy matplotlib-base rdkit pandas pytest
+          conda install -y -c conda-forge numpy matplotlib-base rdkit pandas pytest uvicorn
           python -c "import sys; print('prefix:', sys.prefix)"
 
       - name: Install vinakit without its optional extras

@@ -66,7 +66,14 @@ def test_uvicorn_logging_can_be_configured_without_a_console():
     Asserting on the repaired streams alone would not protect this: the
     property that matters is that uvicorn's own logging setup survives,
     since that is what actually killed the API thread.
+
+    Skipped where uvicorn is absent. Without the skip the premise check
+    below reads an empty stdout -- the subprocess dies on the import,
+    before reaching the guarded block -- and reports that uvicorn has
+    fixed the problem upstream, which is a considerably more misleading
+    thing to tell someone than "not installed".
     """
+    pytest.importorskip("uvicorn", reason="uvicorn is not installed")
     without = _in_subprocess(
         """
         import sys, logging.config
@@ -81,9 +88,11 @@ def test_uvicorn_logging_can_be_configured_without_a_console():
         """
     )
     assert without.stdout == "ValueError", (
-        "the premise no longer holds: uvicorn no longer fails without a "
-        f"console (got {without.stdout!r}). If uvicorn has fixed this "
-        "upstream the repair may be removable, but check before removing."
+        f"the premise no longer holds (got {without.stdout!r}). An empty "
+        "string means the subprocess died before the guarded block, so "
+        "read its stderr before concluding anything; 'configured' means "
+        "uvicorn now tolerates a missing console and the repair may be "
+        f"removable. stderr: {without.stderr[-400:]!r}"
     )
 
     with_fix = _in_subprocess(
