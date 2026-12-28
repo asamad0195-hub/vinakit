@@ -10,8 +10,51 @@ does not.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
+
+
+def _ensure_std_streams() -> None:
+    """Give the process usable std streams when it has none.
+
+    A ``gui-scripts`` entry point is linked against pythonw, which is what
+    stops a console window appearing behind the app. The cost is that the
+    process starts with no standard handles at all, so ``sys.stdout`` and
+    ``sys.stderr`` are None rather than closed files.
+
+    Plenty of library code assumes otherwise, and uvicorn is one: its
+    default logging configuration builds a colourising formatter whose
+    __init__ calls ``sys.stdout.isatty()``. That raises AttributeError,
+    which dictConfig turns into "Unable to configure formatter 'default'",
+    which kills the thread the API server runs in. The window never opens
+    because the server it is waiting for never starts, and nothing is
+    reported, because every message about it is printed to the same absent
+    stream. Launched from the Start Menu the whole failure is invisible:
+    the process sits for the startup timeout and exits 1.
+
+    Pointing the two streams at a log file costs nothing when the app works
+    and leaves a trail when it does not. os.devnull is the fallback: losing
+    the messages is bad, but not starting at all is worse.
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+
+    stream = None
+    try:
+        directory = Path.home() / "vinakit-runs"
+        directory.mkdir(parents=True, exist_ok=True)
+        stream = open(directory / "app.log", "a", encoding="utf-8", buffering=1)
+    except OSError:
+        try:
+            stream = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            return
+
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
 
 
 #: Argument that turns this executable into the pipeline CLI.
@@ -28,6 +71,10 @@ PIPELINE_FLAG = "--vinakit-pipeline"
 def main(argv: list[str] | None = None) -> int:
     """Open the desktop app, or run a pipeline stage inside a frozen bundle."""
     import argparse
+
+    # Before anything that might log, which under pythonw is almost
+    # everything.
+    _ensure_std_streams()
 
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] == PIPELINE_FLAG:
