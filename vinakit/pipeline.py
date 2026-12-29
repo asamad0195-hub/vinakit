@@ -170,6 +170,49 @@ def _most_complete_chains(
     return sorted(kept), sorted(dropped)
 
 
+def _resolve_exhaustiveness(
+    config: Config, box: GridBox, *, announce: bool = True
+) -> int:
+    """How hard to search, given the box.
+
+    Vina's default of 8 is tuned for a tight redocking box. Held fixed
+    while the box grows, it samples the volume progressively more thinly,
+    and that does not announce itself: there is no error, only scores
+    that move between seeds and a ranking that is not reproducible. A
+    blind-docking box can be twenty times the volume of a pocket.
+
+    Zero means scale to the volume, which is the default. A value the
+    user set is used as given -- but if it is below what the box wants,
+    the run says so, because the cost is silent otherwise.
+    """
+    recommended = box.recommended_exhaustiveness
+    if config.exhaustiveness > 0:
+        if announce and config.exhaustiveness < recommended:
+            log.warning(
+                "exhaustiveness %d was asked for, but this box (%.0f A^3) "
+                "wants %d. Scores from an under-sampled search move "
+                "between seeds, so they are not comparable between "
+                "ligands. Leave exhaustiveness unset to scale it to the "
+                "box.",
+                config.exhaustiveness, box.volume, recommended,
+            )
+        return config.exhaustiveness
+
+    if not announce:
+        return recommended
+
+    log_decision(
+        log,
+        f"exhaustiveness = {recommended}",
+        f"scaled to the search volume ({box.volume:.0f} A^3). Vina's "
+        "default of 8 is tuned for a tight redocking box; held fixed "
+        "while the box grows it samples the volume progressively more "
+        "thinly, which shows up as scores that move between seeds rather "
+        "than as an error. Pass --exhaustiveness to set it.",
+    )
+    return recommended
+
+
 def _choose_chains(
     structure: Structure, config: Config, model: int, reconciliation=None
 ) -> Optional[list[str]]:
@@ -1081,11 +1124,16 @@ def run_screen(config: Config) -> Outcome:
 
     validate.check_box(validation, box, library_min_edge=required_edge)
 
+    # -- how hard to search --------------------------------------------------
+    # Settled only now, because it depends on the box, and the box is not
+    # final until the library has been measured against it above.
+    exhaustiveness = _resolve_exhaustiveness(config, box)
+
     # -- dock ----------------------------------------------------------------
     box.write_vina_config(
         outdir / "vina.conf",
         receptor=receptor_result.pdbqt_path,
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=exhaustiveness,
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,
@@ -1096,7 +1144,7 @@ def run_screen(config: Config) -> Outcome:
         [(ligand.name, ligand.pdbqt_path) for ligand in batch.prepared],
         box,
         outdir / "docked",
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=exhaustiveness,
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,
@@ -1520,7 +1568,8 @@ def _redock_native(
         workdir,
         ligand_name="native",
         exhaustiveness=max(
-            config.exhaustiveness, defaults.EXHAUSTIVENESS_CAREFUL
+            _resolve_exhaustiveness(config, box, announce=False),
+            defaults.EXHAUSTIVENESS_CAREFUL,
         ),
         num_modes=config.num_modes,
         energy_range=config.energy_range,
@@ -1640,7 +1689,7 @@ def run_dock_only(config: Config) -> Outcome:
         [(path.stem, path) for path in ligand_files],
         box,
         outdir / "docked",
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=_resolve_exhaustiveness(config, box),
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,

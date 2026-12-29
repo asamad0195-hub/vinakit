@@ -102,7 +102,13 @@ class Config:
     skip_failed_ligands: bool = True
 
     # -- docking ------------------------------------------------------------
-    exhaustiveness: int = defaults.EXHAUSTIVENESS_SCREEN
+    #: 0 scales exhaustiveness to the search volume, which is the
+    #: default. Vina's own default of 8 is tuned for a tight redocking
+    #: box; held fixed while the box grows it samples the volume
+    #: progressively more thinly, which shows up as scores that move
+    #: between seeds rather than as an error. Any positive value is
+    #: used as given.
+    exhaustiveness: int = 0
     num_modes: int = defaults.NUM_MODES
     energy_range: float = defaults.ENERGY_RANGE
     seed: int = defaults.DEFAULT_SEED
@@ -179,8 +185,8 @@ class Config:
                     "several boxes instead."
                 )
 
-        if self.exhaustiveness < 1:
-            problems.append("exhaustiveness must be >= 1")
+        if self.exhaustiveness < 0:
+            problems.append("exhaustiveness must be >= 0 (0 = scale to box)")
         if self.num_modes < 1:
             problems.append("num_modes must be >= 1")
         if self.energy_range <= 0:
@@ -480,7 +486,7 @@ mmff_optimise: true
 skip_failed_ligands: true
 
 # --- docking ----------------------------------------------------------
-exhaustiveness: 16
+exhaustiveness: 0              # 0 = scale to the search volume
 num_modes: 9
 energy_range: 3.0
 seed: 42

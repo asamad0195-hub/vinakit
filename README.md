@@ -759,6 +759,16 @@ diastereomer at random and report it as "the compound".
 
 ### Docking
 
+**Exhaustiveness scales with the search volume** unless you set it.
+Vina's default of 8 is tuned for a tight redocking box; held fixed while
+the box grows it samples the volume progressively more thinly, and that
+does not announce itself — there is no error, only scores that move
+between seeds and a ranking that is not reproducible. A ligand-placed box
+gets around 24, a blind box over a whole protein around 88. A value you
+pass is used as given; if it is below what the box wants, the run says so
+rather than overriding you, because someone timing a quick look has a
+reason and silently taking ten times as long would be worse.
+
 Parallelised **across ligands** with `--cpu 1` per job, which is the opposite
 of Vina's own default and deliberate: `cpu` changes the number of Monte Carlo
 runs and therefore the result, so pinning it is what makes a fixed seed mean

@@ -56,6 +56,22 @@ export function Panel({
   const canCollapse = collapsible && Boolean(title)
   const shown = !canCollapse || open
 
+  // Does this panel fill the space it is given, or is it sized by what is
+  // in it? The three panels that fill -- the ranked table, the log, the
+  // environment list -- say so by passing flex-1, and they need min-h-0
+  // and a basis of 0 so their body scrolls internally instead of growing.
+  //
+  // Everything else must be sized by its content and must not be shrunk
+  // below it. Applying the filling layout to all of them was wrong in a
+  // way that only showed when space ran short: a flex item with basis 0
+  // contributes nothing to its parent's min-content height, so a small
+  // panel sharing a column with a filling one was squeezed to its own
+  // borders. The export panel below the ranked table came out 2px tall
+  // with data-open="true" -- open, with its content rendered, measured at
+  // zero height and off-screen. It read as a button that does nothing.
+  const fills = /\bflex-1\b/.test(className || '')
+  const bodyLayout = fills ? 'min-h-0 flex-1 overflow-auto p-4' : 'p-4'
+
   const heading = (
     <div className="flex min-w-0 items-center gap-2">
       {canCollapse && <Chevron open={shown} />}
@@ -76,7 +92,8 @@ export function Panel({
   return (
     <section
       className={cx(
-        'flex min-h-0 flex-col rounded-xl border border-line bg-surface-1 shadow-panel',
+        'flex flex-col rounded-xl border border-line bg-surface-1 shadow-panel',
+        fills ? 'min-h-0' : 'shrink-0',
         className,
       )}
     >
@@ -103,13 +120,11 @@ export function Panel({
         </header>
       )}
       {canCollapse ? (
-        <Disclosure open={shown} className="min-h-0 flex-1">
-          <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>
-            {children}
-          </div>
+        <Disclosure open={shown} className={fills ? 'min-h-0 flex-1' : undefined}>
+          <div className={cx(bodyLayout, bodyClass)}>{children}</div>
         </Disclosure>
       ) : (
-        <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>{children}</div>
+        <div className={cx(bodyLayout, bodyClass)}>{children}</div>
       )}
     </section>
   )
