@@ -23,9 +23,16 @@ def _no_inherited_override(monkeypatch):
     monkeypatch.delenv("VINAKIT_VINA", raising=False)
 
 
-def _make_vina(directory, name="vina"):
+#: What an installed Vina is actually called here. Windows has no
+#: execute bit, so an extensionless file is not a program there and
+#: find_vina does not consider one -- a fixture called plain "vina"
+#: would be testing something that cannot happen on that platform.
+VINA_NAME = "vina.exe" if os.name == "nt" else "vina"
+
+
+def _make_vina(directory, name=None):
     directory.mkdir(parents=True, exist_ok=True)
-    path = directory / name
+    path = directory / (name or VINA_NAME)
     path.write_text("#!/bin/sh\necho 'AutoDock Vina v1.2.7'\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
@@ -125,16 +132,21 @@ def test_nothing_anywhere_is_reported_as_missing(monkeypatch, tmp_path):
 
 
 def test_a_file_that_is_not_executable_is_not_vina(monkeypatch, tmp_path):
+    # Two different reasons for the same answer: on POSIX the file has
+    # no execute bit; on Windows it has no extension, which is what
+    # "not executable" means there.
     system = tmp_path / "usr" / "local" / "bin"
     system.mkdir(parents=True)
-    (system / "vina").write_text("not executable\n")
+    (system / VINA_NAME).write_text("not executable\n")
+    if os.name != "nt":
+        (system / VINA_NAME).chmod(0o644)
     _isolate(monkeypatch, tmp_path, system_dirs=[system])
     assert deps.find_vina() is None
 
 
 def test_a_directory_called_vina_is_not_mistaken_for_the_binary(monkeypatch, tmp_path):
     system = tmp_path / "usr" / "local" / "bin"
-    (system / "vina").mkdir(parents=True)
+    (system / VINA_NAME).mkdir(parents=True)
     _isolate(monkeypatch, tmp_path, system_dirs=[system])
     assert deps.find_vina() is None
 

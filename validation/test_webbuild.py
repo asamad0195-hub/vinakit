@@ -236,5 +236,18 @@ def test_windows_looks_in_program_files(monkeypatch):
 def test_no_posix_paths_are_searched_on_windows():
     # /usr/local/bin on Windows is not merely useless, it is a path that
     # can exist under a drive root and hand back something unrelated.
-    assert not any(str(d).startswith("/usr") or str(d).startswith("/opt")
-                   for d in webbuild._candidate_dirs(windows=True))
+    #
+    # The environment's own directory is excluded from the comparison:
+    # it is wherever this interpreter happens to live, and on a CI
+    # runner that is /opt/hostedtoolcache/... -- which says nothing
+    # about whether the hardcoded POSIX locations leaked in.
+    here = Path(sys.executable).parent
+    hardcoded = {
+        str(d) for d in webbuild._candidate_dirs(windows=True)
+        if d != here and d != here / "Scripts"
+    }
+    posix_only = {
+        "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin", "/usr/bin",
+        str(Path.home() / ".local" / "bin"),
+    }
+    assert not (hardcoded & posix_only)
