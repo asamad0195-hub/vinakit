@@ -152,7 +152,9 @@ const fail = (message) => problems.push(message);
   if (scriptErrors.length) fail(`script errors: ${JSON.stringify(scriptErrors.slice(0, 4))}`);
   if (badResponses.length) fail(`bad responses: ${JSON.stringify(badResponses.slice(0, 6))}`);
 
-  await page.screenshot({ path: 'ui-smoke.png' });
+  // Written beside the script rather than into the working directory,
+  // which is usually the repository root.
+  await page.screenshot({ path: require('path').join(__dirname, 'ui-smoke.png') });
   await browser.close();
 
   if (problems.length) {

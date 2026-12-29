@@ -21,3 +21,11 @@ validation/*.out
 # so a pip install ships a working window without needing Node.
 frontend/node_modules/
 frontend/dist/
+
+# Screenshots the interface checks leave behind. They are written to the
+# working directory, so without this they land in the repository root and
+# get committed by anything that stages everything -- which is how one of
+# them reached a public repo.
+ui-smoke.png
+ui-shell*.png
+validation/ui-smoke.png
