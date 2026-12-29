@@ -62,6 +62,12 @@ class PreparationRecord:
     zero_occupancy_removed: int = 0
     #: Expression-tag and cloning-linker residues dropped, "A:-16 GLY".
     tag_residues_removed: list[str] = field(default_factory=list)
+    #: Every heteroatom removed, with where it stood: (resname, chain,
+    #: resseq, x, y, z). Kept so a docked pose can be checked against
+    #: the holes their removal left.
+    removed_het_sites: list[tuple[str, str, int, float, float, float]] = field(
+        default_factory=list
+    )
     gap_repair: str = "not attempted"
     modeller_dope: Optional[float] = None
     protonation_backend: str = ""
@@ -550,6 +556,9 @@ def clean_structure(
             het_kept[resname] = het_kept.get(resname, 0) + 1
         else:
             het_removed[resname] = het_removed.get(resname, 0) + 1
+            record.removed_het_sites.append(
+                (resname, atom.chain, atom.resseq, atom.x, atom.y, atom.z)
+            )
 
     if dropped_tags:
         record.tag_residues_removed = [

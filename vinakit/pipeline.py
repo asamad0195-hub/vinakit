@@ -210,6 +210,70 @@ def determine_site(config: Config) -> tuple[Structure, GridBox]:
 # ---------------------------------------------------------------------------
 
 
+def _poses_in_removed_het_sites(
+    poses: "Sequence[tuple[str, int, Path]]",
+    removed: "Sequence[tuple[str, str, int, float, float, float]]",
+    *,
+    radius: float = 2.5,
+) -> "list[tuple[str, int, str, str, int, float]]":
+    """Poses that settled into the space a removed heteroatom filled.
+
+    Stripping every heteroatom is the usual convention, but it is not
+    free: removing a catalytic zinc leaves a hole the size of the ion,
+    and a ligand that drops into it is rewarded for occupying volume the
+    real protein does not offer. The score looks like a pocket because,
+    to the scoring function, it is one.
+
+    That cannot be prevented without keeping the heteroatom, so the run
+    reports it instead. Returns one entry per overlap: (ligand, pose,
+    resname, chain, resseq, distance).
+
+    The radius is deliberately tight. At 2.5 A a ligand atom is sitting
+    where the heteroatom's own atom was, not merely near it -- the
+    second would flag every pose in a site that happened to hold a
+    buffer molecule, which would make the warning worthless.
+    """
+    if not removed:
+        return []
+
+    found: list[tuple[str, int, str, str, int, float]] = []
+    for ligand_name, pose_number, pose_path in poses:
+        try:
+            coords = _pose_coordinates(Path(pose_path))
+        except OSError:
+            continue
+        if not coords:
+            continue
+        for resname, chain, resseq, hx, hy, hz in removed:
+            closest = min(
+                ((x - hx) ** 2 + (y - hy) ** 2 + (z - hz) ** 2) ** 0.5
+                for x, y, z in coords
+            )
+            if closest <= radius:
+                found.append(
+                    (ligand_name, pose_number, resname, chain, resseq, closest)
+                )
+    return found
+
+
+def _pose_coordinates(path: Path) -> "list[tuple[float, float, float]]":
+    """Heavy-atom coordinates from a pose PDBQT."""
+    coords: list[tuple[float, float, float]] = []
+    for line in path.read_text(errors="replace").splitlines():
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        element = line[76:78].strip().upper()
+        if element in {"H", "HD"}:
+            continue
+        try:
+            coords.append(
+                (float(line[30:38]), float(line[38:46]), float(line[46:54]))
+            )
+        except ValueError:
+            continue
+    return coords
+
+
 def _metals_near_box(
     structure: Structure, box: GridBox, model: int
 ) -> list[str]:
@@ -281,20 +345,47 @@ def prepare_receptor(
         ph=config.ph,
     )
 
-    # Catalytic metals near the site are retained unless the user said
-    # otherwise -- the reverse of the usual "strip all heteroatoms" default.
+    # Every heteroatom leaves the receptor: waters, buffer components,
+    # cofactors and metals alike. That is the general convention in
+    # docking, and it is what --keep-het exists to override for a case
+    # where a cofactor is part of the site being studied.
+    #
+    # It is not a free choice. Removing a catalytic metal leaves a hole
+    # the size of the ion, and a ligand that settles into it scores as
+    # though it had found a pocket. Rather than quietly keep the metal,
+    # the run says what it removed, and checks afterwards whether any
+    # pose ended up in the space a removed heteroatom used to fill --
+    # see _poses_in_removed_het_sites.
     keep_het = [name.upper() for name in (config.keep_het or [])]
     metals = _metals_near_box(structure, box, model)
-    for metal in metals:
-        if metal not in keep_het:
-            keep_het.append(metal)
+    if config.keep_metals:
+        for metal in metals:
+            if metal not in keep_het:
+                keep_het.append(metal)
+                log_decision(
+                    log,
+                    f"retaining {metal} in the receptor",
+                    f"{metal} is a catalytic metal within "
+                    f"{defaults.METAL_SITE_RADIUS:.0f} A of the grid box, "
+                    "and keep_metals is on.",
+                )
+    elif metals:
+        kept_anyway = [m for m in metals if m in keep_het]
+        stripped = [m for m in metals if m not in keep_het]
+        if stripped:
             log_decision(
                 log,
-                f"retaining {metal} in the receptor",
-                f"{metal} is a catalytic metal lying within "
-                f"{defaults.METAL_SITE_RADIUS:.0f} A of the grid box. "
-                "Stripping it would leave a hole that ligands occupy with "
-                "plausible-looking scores.",
+                f"removing {', '.join(stripped)} with the other heteroatoms",
+                "all heteroatoms are stripped before docking, which is the "
+                "usual convention. Any pose that settles into the space a "
+                "removed metal occupied is reported as such, because that "
+                "score reflects a hole in the model rather than a pocket. "
+                "Use --keep-het to retain one.",
+            )
+        if kept_anyway:
+            log.info(
+                "retaining %s: named explicitly with --keep-het",
+                ", ".join(kept_anyway),
             )
 
     if metals:
@@ -934,6 +1025,69 @@ def run_screen(config: Config) -> Outcome:
             )
             for index, pose_path in enumerate(poses, start=1):
                 series_files.append((row.name, index, pose_path))
+
+    # -- did any pose fall into a hole we made? -----------------------------
+    # Stripping every heteroatom is the convention, and this is the price
+    # of it. Reported per pose, with the distance, so the reader can
+    # judge rather than take the score at face value.
+    het_overlaps = _poses_in_removed_het_sites(
+        series_files, receptor_result.record.removed_het_sites
+    )
+    if het_overlaps:
+        affected = sorted({(lig, res) for lig, _p, res, _c, _n, _d in het_overlaps})
+        for ligand_name, resname in affected:
+            # One entry per removed atom, so a pose that straddles a
+            # four-atom site appears four times. The reader wants the
+            # pose numbers, each once.
+            poses_hit = sorted({
+                pose for lig, pose, res, _c, _n, _d in het_overlaps
+                if lig == ligand_name and res == resname
+            })
+            closest = min(
+                d for lig, _p, res, _c, _n, d in het_overlaps
+                if lig == ligand_name and res == resname
+            )
+            listed = ", ".join(str(p) for p in poses_hit)
+
+            # Whether this is a problem depends entirely on what was
+            # removed. A buffer component or cryoprotectant is a
+            # crystallisation artifact: it is not in the cell, so the
+            # space it occupied is genuinely available and a pose there
+            # is a real result -- often a useful one, since those
+            # molecules tend to settle in real pockets. A metal or
+            # cofactor is the opposite: it is present in the biological
+            # state, so the space is empty only in our model.
+            biological = (
+                resname in defaults.CATALYTIC_METALS
+                or resname in defaults.KNOWN_COFACTORS
+            )
+            if biological:
+                validation.add(
+                    f"pose-in-removed-het-{ligand_name}",
+                    validate.WARN,
+                    f"{ligand_name} pose(s) {listed} occupy the space of "
+                    f"{resname}, removed during receptor preparation "
+                    f"(closest approach {closest:.2f} A)",
+                    remedy=(
+                        f"{resname} is part of the biological state of this "
+                        "protein, so that volume is empty only because "
+                        "preparation stripped it. Part of this score "
+                        "rewards a hole in the model rather than a pocket "
+                        f"in the protein. Re-run with --keep-het {resname} "
+                        "to dock against the site as it actually stands."
+                    ),
+                )
+            else:
+                validation.add(
+                    f"pose-in-removed-het-{ligand_name}",
+                    validate.PASS,
+                    f"{ligand_name} pose(s) {listed} occupy the space of "
+                    f"{resname}, a crystallisation additive removed during "
+                    f"preparation (closest approach {closest:.2f} A). The "
+                    "pocket is genuinely available -- such additives often "
+                    "mark real binding sites -- but the pose was scored "
+                    "against an empty site, as intended",
+                )
 
     matrix: dict[str, dict[str, set[str]]] = {}
     if pose_files:

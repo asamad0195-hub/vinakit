@@ -53,6 +53,10 @@ class Config:
     #: meant to describe and its flexible, exposed residues score well
     #: for no biological reason.
     strip_tags: bool = True
+    #: Retain catalytic metals near the site. Off: the general
+    #: convention in docking is that every heteroatom leaves the
+    #: receptor. Name one with keep_het to put it back.
+    keep_metals: bool = False
     keep_waters: bool = False
     chains: Optional[list[str]] = None
     #: Which altloc to keep when a residue has several. "A" is the

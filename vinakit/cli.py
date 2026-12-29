@@ -90,6 +90,13 @@ def _add_receptor_options(parser: argparse.ArgumentParser) -> None:
         help="retain crystallographic waters",
     )
     group.add_argument(
+        "--keep-metals", dest="keep_metals", action="store_true", default=None,
+        help="retain catalytic metals near the site. By default every "
+        "heteroatom is removed, as is usual before docking; a pose that "
+        "then settles into the space a metal occupied is reported, "
+        "because that score reflects a hole in the model.",
+    )
+    group.add_argument(
         "--keep-tags", dest="strip_tags", action="store_false", default=None,
         help="retain purification tags and cloning linkers. They are "
         "removed by default: a tag is not part of the protein being "
