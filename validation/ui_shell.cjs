@@ -6,8 +6,8 @@
  *
  * ui_smoke.cjs covers the science panels -- that the right diagram is
  * fetched and redrawn per compound. This covers the shell around them:
- * the command palette, the collapsible rail and panels, dark mode, and
- * that a narrow window does not overflow.
+ * the command palette, the collapsible rail and panels, the colour
+ * controls, dark mode, and that a narrow window does not overflow.
  *
  * Every check here failed at least once while the interface was being
  * built, which is the only reason any of them is worth running again.
@@ -87,6 +87,48 @@ async function openRun(page) {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
   check(await page.getByRole('dialog').count() === 0, 'escape did not close the palette');
+
+  // ---- colours can be changed without a native dialog -------------
+  //
+  // input[type=color] opens the operating system's colour picker, and an
+  // embedded webview does not always have one: in the Windows app,
+  // clicking the swatch did nothing, while the same build worked in a
+  // browser on that machine. So the check is not "can a colour be set"
+  // -- scripting the input proves nothing about a dialog that never
+  // opens -- but "is there a way to set one that needs no dialog".
+  const colours = page.getByRole('button', { name: 'Colours', exact: true }).first();
+  if (await colours.count()) {
+    await colours.click();
+    await page.waitForTimeout(500);
+
+    const swatch = page
+      .getByRole('button', { name: /choose a colour/i })
+      .first();
+    check(await swatch.count() > 0, 'no colour swatch button in the appearance panel');
+
+    if (await swatch.count()) {
+      const hex = page.locator('input[type="text"][spellcheck="false"]').first();
+      const was = await hex.inputValue();
+      await swatch.click();
+      await page.waitForTimeout(400);
+
+      const presets = page.getByRole('button', { name: 'red', exact: true });
+      check(
+        await presets.count() > 0,
+        'the colour popover offers no preset, so changing a colour needs the system picker',
+      );
+      if (await presets.count()) {
+        await presets.first().click();
+        await page.waitForTimeout(900);
+        check(
+          (await hex.inputValue()) !== was,
+          'clicking a preset colour did not change the value',
+        );
+      }
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(250);
+  }
 
   // ---- a collapsible panel reports its state ----------------------
   const panel = page.locator('button[aria-expanded]').first();

@@ -167,6 +167,14 @@ body {
 .disclosure > .disclosure-inner {
   overflow: hidden;
   min-height: 0;
+  /* A column, so a body that asks to fill it can, and can then scroll
+     its own overflow. Without this the wrapper clipped whatever did not
+     fit and there was no way to reach it: panels in this layout are
+     height-constrained by design and scroll internally, and putting a
+     plain overflow:hidden box in front of that silently dropped the last
+     rows of the ranked table. */
+  display: flex;
+  flex-direction: column;
 }
 
 /* The chevron that says which way a disclosure will go. */

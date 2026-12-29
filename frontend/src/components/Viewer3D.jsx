@@ -372,13 +372,55 @@ export default function Viewer3D({
   )
 }
 
+/**
+ * Colours that can be picked without a native dialog.
+ *
+ * `input[type=color]` opens the operating system's colour picker, and an
+ * embedded webview does not always have one to open: on Windows, inside
+ * the pywebview window, clicking the swatch can do nothing at all, which
+ * is what "the colour change does not work in the 3D plot" turned out to
+ * be. It works in a browser on the same machine, so the markup was never
+ * the problem -- the dependency on a platform dialog was.
+ *
+ * These are chosen for structures on a dark canvas: distinguishable from
+ * each other, and none so dark that a cartoon disappears into the
+ * background. The native picker is still offered underneath for anyone
+ * who wants a colour that is not here, on a platform that can show it.
+ */
+const PRESETS = [
+  ['#4a6c9b', 'slate'],
+  ['#8a94a6', 'grey'],
+  ['#e8edf4', 'bone'],
+  ['#5ac47d', 'green'],
+  ['#4cc9d9', 'cyan'],
+  ['#3b82f6', 'blue'],
+  ['#8b7cf6', 'violet'],
+  ['#d264c0', 'magenta'],
+  ['#e05a5a', 'red'],
+  ['#f5b547', 'amber'],
+  ['#e8d44a', 'yellow'],
+  ['#b0855a', 'tan'],
+]
+
 function Swatch({ label, value, onChange }) {
   // The typed value is kept locally while it is being edited: committing
   // every keystroke would send "#f" to the viewer and repaint the scene
   // black halfway through typing a colour.
   const [draft, setDraft] = useState(value)
+  const [open, setOpen] = useState(false)
 
   useEffect(() => setDraft(value), [value])
+
+  // Close on Escape or a click elsewhere, the way every other transient
+  // surface in the app does.
+  useEffect(() => {
+    if (!open) return undefined
+    const onKey = (event) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open])
 
   function type(next) {
     setDraft(next)
@@ -386,7 +428,7 @@ function Swatch({ label, value, onChange }) {
   }
 
   return (
-    <div className="flex items-center justify-between gap-2 text-2xs text-ink-1">
+    <div className="relative flex items-center justify-between gap-2 text-2xs text-ink-1">
       <span className="min-w-0 flex-1 truncate">{label}</span>
       <input
         type="text"
@@ -394,15 +436,62 @@ function Swatch({ label, value, onChange }) {
         spellCheck={false}
         onChange={(event) => type(event.target.value.trim())}
         onBlur={() => setDraft(value)}
+        aria-label={`${label}, hex value`}
         className="w-[4.5rem] rounded border border-line bg-surface-2 px-1.5 py-0.5 text-center font-mono text-2xs text-ink-1 outline-none focus:border-accent"
       />
-      <input
-        type="color"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        aria-label={label}
-        className="h-6 w-8 shrink-0 cursor-pointer rounded border border-line bg-transparent p-0"
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={`${label}, choose a colour`}
+        aria-expanded={open}
+        title="Choose a colour"
+        className="settle h-6 w-8 shrink-0 rounded border border-line-strong"
+        style={{ background: value }}
       />
+
+      {open && (
+        <>
+          {/* Catches the click that dismisses, without blocking the page. */}
+          <div
+            className="fixed inset-0 z-20"
+            onClick={() => setOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="palette-in absolute right-0 top-7 z-30 w-44 rounded-xl border border-line-strong bg-surface-1 p-2 shadow-2xl">
+            <div className="grid grid-cols-6 gap-1">
+              {PRESETS.map(([colour, name]) => (
+                <button
+                  key={colour}
+                  type="button"
+                  title={name}
+                  aria-label={name}
+                  onClick={() => {
+                    onChange(colour)
+                    setOpen(false)
+                  }}
+                  className={cx(
+                    'settle h-5 w-5 rounded border',
+                    colour.toLowerCase() === String(value).toLowerCase()
+                      ? 'border-accent ring-2 ring-accent/40'
+                      : 'border-line hover:border-line-strong',
+                  )}
+                  style={{ background: colour }}
+                />
+              ))}
+            </div>
+            <label className="mt-2 flex items-center gap-2 border-t border-line pt-2 text-2xs text-ink-2">
+              <input
+                type="color"
+                value={value}
+                onChange={(event) => onChange(event.target.value)}
+                aria-label={`${label}, system colour picker`}
+                className="h-5 w-7 shrink-0 cursor-pointer rounded border border-line bg-transparent p-0"
+              />
+              Any colour
+            </label>
+          </div>
+        </>
+      )}
     </div>
   )
 }

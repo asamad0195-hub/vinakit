@@ -104,7 +104,9 @@ export function Panel({
       )}
       {canCollapse ? (
         <Disclosure open={shown} className="min-h-0 flex-1">
-          <div className={cx('min-h-0 overflow-auto p-4', bodyClass)}>{children}</div>
+          <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>
+            {children}
+          </div>
         </Disclosure>
       ) : (
         <div className={cx('min-h-0 flex-1 overflow-auto p-4', bodyClass)}>{children}</div>
