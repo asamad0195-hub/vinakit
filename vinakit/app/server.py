@@ -1376,7 +1376,15 @@ def create_app(workspace: Optional[Path] = None):
                 ),
             )
 
-        by_residue = dict(_residues_for_ligand(directory, ligand))
+        # This pose's own contacts where the run recorded them, the
+        # per-ligand matrix otherwise. Falling back matters: without it
+        # an older run would draw nothing at all rather than what it
+        # used to draw.
+        per_pose = _residues_for_pose(directory, ligand, pose)
+        if per_pose is None:
+            by_residue = dict(_residues_for_ligand(directory, ligand))
+        else:
+            by_residue = {k: set(v) for k, v in per_pose.items()}
 
         # A distance cutoff adds the residues that line the site but had no
         # interaction typed for them. They are a different question from
@@ -2191,6 +2199,42 @@ def _find_pose_sdf(directory: Path, ligand: str, pose: int) -> Optional[Path]:
             if stem == wanted + suffix:
                 return path
     return None
+
+
+def _residues_for_pose(
+    directory: Path, ligand: str, pose: int
+) -> Optional[dict[str, list[str]]]:
+    """One pose's own contacts, if the run recorded them.
+
+    Returns None when the run has no per-pose file, which is every run
+    made before the pipeline started writing one. The caller then falls
+    back to the per-ligand matrix, so an old run keeps drawing its best
+    pose exactly as it did.
+    """
+    path = directory / "pose_interactions.csv"
+    if not path.is_file():
+        return None
+
+    wanted = _fold_name(ligand)
+    by_residue: dict[str, list[str]] = {}
+    try:
+        with path.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                if _fold_name(row.get("ligand", "")) != wanted:
+                    continue
+                try:
+                    if int(row.get("pose", "0")) != int(pose):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                label = (row.get("residue") or "").strip()
+                if not label:
+                    continue
+                types = [t for t in (row.get("types") or "").split(",") if t]
+                by_residue[label] = types
+    except OSError:
+        return None
+    return by_residue
 
 
 def _residues_for_ligand(directory: Path, ligand: str) -> dict[str, list[str]]:

@@ -123,6 +123,10 @@ class Config:
 
     # -- reporting ----------------------------------------------------------
     top_n: int = defaults.DEFAULT_TOP_N
+    #: How many poses per ligand get interaction analysis. The frequency
+    #: matrix always describes the best pose; this is what the 2D diagram
+    #: can draw. 0 means every pose the run produced.
+    interaction_poses: int = 0
     interaction_backend: str = "auto"  # auto|prolif|plip|both
     export_sdf: bool = True
     excel: bool = True

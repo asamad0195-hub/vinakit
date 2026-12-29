@@ -911,6 +911,7 @@ def run_screen(config: Config) -> Outcome:
     # -- top poses, interactions --------------------------------------------
     top_rows = [r for r in rows if r.best_affinity is not None][: config.top_n]
     pose_files: list[tuple[str, Path]] = []
+    series_files: list[tuple[str, int, Path]] = []
     pose_dir = outdir / "poses"
 
     for row in top_rows:
@@ -920,12 +921,19 @@ def run_screen(config: Config) -> Outcome:
         )
         if result is None or result.out_pdbqt is None:
             continue
-        poses = split_poses(result.out_pdbqt, pose_dir, max_poses=1)
+        # Every pose the run produced, not just the best one. The 2D
+        # diagram offers a pose picker, and a pose with no analysis
+        # behind it is an option the user cannot choose -- which reads
+        # as a broken control rather than as a deliberate limit.
+        wanted = config.interaction_poses or None
+        poses = split_poses(result.out_pdbqt, pose_dir, max_poses=wanted)
         if poses:
             pose_files.append((row.name, poses[0]))
             validate.check_pose_in_box(
                 validation, poses[0], box, name=row.name
             )
+            for index, pose_path in enumerate(poses, start=1):
+                series_files.append((row.name, index, pose_path))
 
     matrix: dict[str, dict[str, set[str]]] = {}
     if pose_files:
@@ -939,6 +947,38 @@ def run_screen(config: Config) -> Outcome:
             )
         except deps.MissingDependency as exc:
             log.warning("interaction analysis unavailable: %s", exc)
+
+        # Per-pose contacts, so the diagram can answer "what does this
+        # pose touch" rather than reusing the best pose's answer.
+        extra = [row for row in series_files if row[1] != 1]
+        if extra and matrix:
+            try:
+                series = interactions.analyse_pose_series(
+                    analysis_receptor,
+                    extra,
+                    outdir / "interactions",
+                    backend=config.interaction_backend,
+                )
+            except deps.MissingDependency:
+                series = []
+            # The best pose is already analysed; reuse rather than redo.
+            for name, _index, pose_path in series_files:
+                if _index == 1 and name in matrix:
+                    series.append(
+                        (name, 1, interactions.InteractionSet(
+                            ligand_name=name,
+                            backend=config.interaction_backend,
+                            by_residue={
+                                label: set(types)
+                                for label, types in matrix[name].items()
+                            },
+                        ))
+                    )
+            if series:
+                interactions.write_pose_interactions(
+                    sorted(series, key=lambda r: (r[0], r[1])),
+                    outdir / "pose_interactions.csv",
+                )
 
     # -- redocking control --------------------------------------------------
     if config.redock_native and receptor_result.native_ligand_pdb:
