@@ -361,7 +361,7 @@ Windows.
 
 ```bash
 # the interface first, or the window opens on a placeholder page
-cd frontend && npm install && npm run build && cd ..
+vinakit build-app
 
 pip install pyinstaller
 pyinstaller packaging/vinakit.spec

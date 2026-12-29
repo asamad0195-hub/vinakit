@@ -1564,6 +1564,21 @@ def create_app(workspace: Optional[Path] = None):
 
     # -- the UI itself -----------------------------------------------------
 
+    # Said at startup, where someone who has just edited the UI will see
+    # it. A stale bundle serves a page that looks completely normal, so
+    # there is nothing else to notice: the edit simply appears to have
+    # done nothing.
+    try:
+        from .. import webbuild
+
+        bundle = webbuild.bundle_status()
+        if bundle.should_report:
+            log.warning("browser app: %s", bundle.detail)
+            if bundle.newest_source is not None:
+                log.warning("  newest source: %s", bundle.newest_source)
+    except Exception:  # pragma: no cover - never block the server
+        pass
+
     static = _frontend_dir()
     if static is not None:
         app.mount(

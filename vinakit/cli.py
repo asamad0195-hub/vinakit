@@ -309,6 +309,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable output"
     )
 
+    # build-app
+    build_app = subparsers.add_parser(
+        "build-app",
+        help="build the browser app from frontend/",
+        description="Compile the React sources in frontend/ into the "
+        "bundle the app serves. Finds Node wherever it is installed, "
+        "including inside this Python environment, which is where a "
+        "conda-installed Node lives and why a plain `npm run build` can "
+        "report that there is no Node on a machine that has one.",
+    )
+    build_app.add_argument(
+        "--check", action="store_true",
+        help="report whether the built app is current and exit non-zero "
+        "if it is not, without building",
+    )
+    build_app.add_argument(
+        "--install", action="store_true", default=None,
+        help="run npm install first, even if node_modules exists",
+    )
+
     # app
     gui = subparsers.add_parser(
         "app",
@@ -869,10 +889,38 @@ def _wrap_note(text: str, width: int = 72, indent: str = "  ") -> str:
     )
 
 
+def cmd_build_app(args: argparse.Namespace) -> int:
+    """Build the browser app, or report whether it needs building."""
+    from . import webbuild
+
+    status = webbuild.bundle_status()
+
+    if args.check:
+        print(f"{status.state}: {status.detail}")
+        if status.newest_source is not None:
+            print(f"  newest source: {status.newest_source}")
+        return 0 if status.ok else 1
+
+    if status.state == webbuild.NO_SOURCE:
+        print(status.detail)
+        return 0
+
+    node = webbuild.find_node()
+    print(f"node: {node or 'not found'} ({webbuild.node_version() or '?'})")
+    try:
+        out = webbuild.build(install=args.install)
+    except webbuild.BuildError as exc:
+        print(f"\nbuild failed: {exc}")
+        return 1
+    print(f"built into {out}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from . import hostinfo, interpreters
+    from . import hostinfo, interpreters, webbuild
 
     host = hostinfo.detect()
+    _bundle = webbuild.bundle_status()
 
     rows = deps.report()
 
@@ -903,6 +951,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 }
                 for i in interpreters.discover_interpreters()
             ],
+            "browser_app": {
+                "state": _bundle.state,
+                "detail": _bundle.detail,
+                "node": str(webbuild.find_node() or ""),
+                "node_version": webbuild.node_version() or "",
+                "newest_source": str(_bundle.newest_source or ""),
+            },
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -918,6 +973,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print()
         print(_wrap_note(advisory))
     print()
+
+    # A stale bundle is not a missing dependency, so it does not belong
+    # in the lists below, but it is the thing most likely to make a UI
+    # change look as though it did nothing.
+    if _bundle.should_report:
+        print(_wrap_note(f"Browser app: {_bundle.detail}"))
+        if _bundle.newest_source is not None:
+            print(f"  newest source: {_bundle.newest_source}")
+        node = webbuild.find_node()
+        print(
+            f"  node: {node} ({webbuild.node_version() or '?'})"
+            if node else
+            "  node: not found. conda install -c conda-forge nodejs"
+        )
+        print()
 
     available = [(d, det) for d, ok, det in rows if ok]
     missing = [(d, det) for d, ok, det in rows if not ok]
@@ -1842,6 +1912,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "doctor":
         setup_logging(verbose=False, quiet=True)
         return cmd_doctor(args)
+    if args.command == "build-app":
+        setup_logging(verbose=False, quiet=False)
+        return cmd_build_app(args)
     if args.command == "update":
         return cmd_update(args)
 

@@ -298,6 +298,26 @@ cannot ask, it refuses rather than guessing.**
 
 ---
 
+## Changing the interface
+
+`frontend/` holds the React sources; they compile into
+`vinakit/app/static/`, and that bundle is committed, because an installed
+copy has to run without Node. Editing the sources therefore changes
+nothing anybody runs until it is rebuilt:
+
+```bash
+vinakit build-app          # --check reports without building
+```
+
+Use that rather than `npm run build` directly: Node is often installed
+inside the project's conda environment rather than on PATH, where a
+plain `npm` reports `command not found` on a machine that has it.
+`build-app` looks beside the running interpreter first.
+
+Forgetting fails silently — the page looks normal and serves the old
+code — so `vinakit doctor` reports it, the server says so at startup,
+and `validation/test_webbuild.py` fails rather than warns.
+
 ## Installation
 
 Full instructions, including the standalone bundle, are in
