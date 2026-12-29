@@ -245,3 +245,49 @@ def test_a_keyed_install_is_not_reported_as_waiting(tmp_path, monkeypatch):
     assert ok is False
     # It has a key, so the key is not the thing to tell them about.
     assert "licence key" not in detail
+
+
+# --- keys that are awkward to write into a Python file --------------------
+
+
+def _license_as_python_reads_it(path):
+    """Evaluate the config the way MODELLER does, and return the key.
+
+    MODELLER imports config.py; checking the file's text would pass on a
+    line that is correct-looking and syntactically broken.
+    """
+    namespace = {}
+    exec(compile(path.read_text(), str(path), "exec"), namespace)
+    return namespace["license"]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "PLAINKEY",
+        r"BACK\SLASH",
+        r"TWO\\SLASHES",
+        "it's quoted",
+        'double"quoted',
+        "trailing\\",
+    ],
+)
+def test_a_key_survives_being_written_into_the_config(tmp_path, key):
+    # write_key builds a replacement string for re.sub, where a
+    # backslash is an escape. Getting that wrong corrupts the key or
+    # raises deep inside re, and either way MODELLER then refuses a
+    # licence the user typed correctly.
+    path = tmp_path / "config.py"
+    path.write_text(CONFIG_WITH_PLACEHOLDER)
+    mk.write_key(path, key)
+    assert _license_as_python_reads_it(path) == key
+    assert mk.config_state(path) == "keyed"
+
+
+def test_the_install_dir_line_is_not_mangled_by_an_awkward_key(tmp_path):
+    path = tmp_path / "config.py"
+    path.write_text(CONFIG_WITH_PLACEHOLDER)
+    mk.write_key(path, r"BACK\SLASH")
+    namespace = {}
+    exec(compile(path.read_text(), str(path), "exec"), namespace)
+    assert namespace["install_dir"] == "/opt/modeller"
