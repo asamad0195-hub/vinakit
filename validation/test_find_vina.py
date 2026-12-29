@@ -23,19 +23,42 @@ def _no_inherited_override(monkeypatch):
     monkeypatch.delenv("VINAKIT_VINA", raising=False)
 
 
-#: What an installed Vina is actually called here. Windows has no
-#: execute bit, so an extensionless file is not a program there and
-#: find_vina does not consider one -- a fixture called plain "vina"
-#: would be testing something that cannot happen on that platform.
-VINA_NAME = "vina.exe" if os.name == "nt" else "vina"
+#: What a stand-in Vina has to be called to run here.
+#:
+#: Windows has no execute bit, so an extensionless file is not a program
+#: and find_vina does not consider one. It cannot be a .exe either: a
+#: real PE binary is not something a test can write, and Windows refuses
+#: a shell script wearing that extension ("not compatible with the
+#: version of Windows you're running"). A .cmd is a genuine executable
+#: there, runs a line of text, and is found by the same lookup.
+VINA_NAME = "vina.cmd" if os.name == "nt" else "vina"
+
+_SCRIPT = (
+    "@echo off\r\necho AutoDock Vina v1.2.7\r\n" if os.name == "nt"
+    else "#!/bin/sh\necho 'AutoDock Vina v1.2.7'\n"
+)
 
 
 def _make_vina(directory, name=None):
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / (name or VINA_NAME)
-    path.write_text("#!/bin/sh\necho 'AutoDock Vina v1.2.7'\n")
+    path.write_text(_SCRIPT)
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return path
+
+
+def _same_file(found, expected) -> bool:
+    """Compare two paths the way the platform's filesystem would.
+
+    shutil.which on Windows appends an extension taken from PATHEXT,
+    which is spelled in capitals, so it hands back vina.CMD for a file
+    created as vina.cmd. Same file; different string.
+    """
+    if found is None:
+        return False
+    if os.name == "nt":
+        return str(found).lower() == str(expected).lower()
+    return str(found) == str(expected)
 
 
 def _isolate(monkeypatch, tmp_path, *, exe_dir=None, path_dirs=(), system_dirs=()):
@@ -62,7 +85,7 @@ def test_a_gui_path_without_usr_local_still_finds_vina(monkeypatch, tmp_path):
         path_dirs=[tmp_path / "usr" / "bin", tmp_path / "bin"],
         system_dirs=[system],
     )
-    assert deps.find_vina() == str(installed)
+    assert _same_file(deps.find_vina(), installed)
 
 
 def test_the_probe_reports_the_version_once_it_is_found(monkeypatch, tmp_path):
@@ -86,7 +109,7 @@ def test_the_environments_own_vina_wins_over_path(monkeypatch, tmp_path):
     elsewhere = tmp_path / "somewhere" / "bin"
     _make_vina(elsewhere)
     _isolate(monkeypatch, tmp_path, exe_dir=env_bin, path_dirs=[elsewhere])
-    assert deps.find_vina() == str(mine)
+    assert _same_file(deps.find_vina(), mine)
 
 
 def test_path_wins_over_the_system_locations(monkeypatch, tmp_path):
@@ -97,7 +120,7 @@ def test_path_wins_over_the_system_locations(monkeypatch, tmp_path):
     system = tmp_path / "usr" / "local" / "bin"
     _make_vina(system)
     _isolate(monkeypatch, tmp_path, path_dirs=[on_path], system_dirs=[system])
-    assert deps.find_vina() == str(wanted)
+    assert _same_file(deps.find_vina(), wanted)
 
 
 def test_an_explicit_override_beats_everything(monkeypatch, tmp_path):
@@ -106,7 +129,7 @@ def test_an_explicit_override_beats_everything(monkeypatch, tmp_path):
     _make_vina(other)
     _isolate(monkeypatch, tmp_path, exe_dir=other, path_dirs=[other])
     monkeypatch.setenv("VINAKIT_VINA", str(chosen))
-    assert deps.find_vina() == str(chosen)
+    assert _same_file(deps.find_vina(), chosen)
 
 
 def test_a_wrong_override_does_not_silently_fall_through(monkeypatch, tmp_path):
@@ -131,15 +154,36 @@ def test_nothing_anywhere_is_reported_as_missing(monkeypatch, tmp_path):
     assert "PATH" in detail
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows has no execute bit. A file is a program there if its "
+    "extension says so, and nothing short of running it can tell whether "
+    "the contents are real -- so this case cannot arise. The equivalent "
+    "question is asked by the test below.",
+)
 def test_a_file_that_is_not_executable_is_not_vina(monkeypatch, tmp_path):
-    # Two different reasons for the same answer: on POSIX the file has
-    # no execute bit; on Windows it has no extension, which is what
-    # "not executable" means there.
     system = tmp_path / "usr" / "local" / "bin"
     system.mkdir(parents=True)
-    (system / VINA_NAME).write_text("not executable\n")
-    if os.name != "nt":
-        (system / VINA_NAME).chmod(0o644)
+    target = system / "vina"
+    target.write_text("not executable\n")
+    target.chmod(0o644)
+    _isolate(monkeypatch, tmp_path, system_dirs=[system])
+    assert deps.find_vina() is None
+
+
+def test_a_file_without_an_executable_extension_is_not_vina(
+    monkeypatch, tmp_path
+):
+    """The Windows form of the same question, asked everywhere.
+
+    An extensionless "vina" cannot be started on Windows: CreateProcess
+    runs .exe, .bat and .cmd and nothing else. On POSIX the same file
+    has no execute bit either, since nothing granted it one. Both
+    platforms must refuse it, for their own reasons.
+    """
+    system = tmp_path / "usr" / "local" / "bin"
+    system.mkdir(parents=True)
+    (system / "vina").write_text("#!/bin/sh\necho hello\n")
     _isolate(monkeypatch, tmp_path, system_dirs=[system])
     assert deps.find_vina() is None
 
