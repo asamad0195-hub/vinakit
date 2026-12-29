@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional, Sequence
 
 from . import (
     defaults,
@@ -236,11 +236,35 @@ def _metals_near_box(
     return sorted(set(found))
 
 
+def _declared_tag_residues(
+    variant_results: "Sequence[object]",
+) -> list[tuple[str, int, str]]:
+    """Tag and linker residues the sequence check already identified.
+
+    The variant check aligns each chain against its UniProt entry and
+    separates real differences from declared tags, cloning artifacts and
+    linkers. Those are exactly the residues receptor preparation should
+    drop, so this reads them back rather than guessing from residue
+    names -- a run of histidines is not necessarily a tag, and a tag is
+    not necessarily histidines.
+    """
+    found: list[tuple[str, int, str]] = []
+    for result in variant_results or ():
+        for adv in getattr(result, "construct_additions", ()) or ():
+            chain = getattr(adv, "chain", "")
+            resseq = getattr(adv, "resseq", None)
+            if not chain or resseq is None:
+                continue
+            found.append((chain, int(resseq), (getattr(adv, "icode", "") or "").strip()))
+    return found
+
+
 def prepare_receptor(
     config: Config,
     *,
     structure: Optional[Structure] = None,
     box: Optional[GridBox] = None,
+    tag_residues: Optional[Iterable[tuple[str, int, str]]] = None,
 ) -> ReceptorResult:
     """Clean, repair, protonate and convert the receptor."""
     outdir = Path(config.outdir)
@@ -289,6 +313,50 @@ def prepare_receptor(
 
     chains = _choose_chains(structure, config, model)
 
+    # -- purification tags and cloning linkers -------------------------------
+    # Removing these is routine in receptor preparation for docking. The
+    # tag is not part of the protein the result is about; it is flexible
+    # and surface-exposed, so it offers grooves that score well and mean
+    # nothing, and a pose sitting on a His-tag is a known false positive.
+    # Only runs reaching a chain terminus are taken, so a chain is never
+    # cut in two -- see receptor.terminal_tag_residues.
+    drop_residues: set[tuple[str, int, str]] = set()
+    if config.strip_tags and tag_residues:
+        drop_residues = receptor.terminal_tag_residues(
+            structure.atoms, tag_residues, model=model
+        )
+        declared = {(c, int(n), (i or "").strip()) for c, n, i in tag_residues}
+        # Only residues the structure actually has can be "kept": a tag
+        # that was never resolved is absent already.
+        present = receptor.observed_residues(structure.atoms, model=model)
+        interior = (declared & present) - drop_residues
+        if drop_residues:
+            log_decision(
+                log,
+                f"removing {len(drop_residues)} declared tag/linker "
+                "residue(s) from the receptor",
+                "they are construct artifacts, absent from the protein "
+                "being studied, and their flexible exposed side chains "
+                "score well for no biological reason",
+            )
+        if interior:
+            # Worth saying out loud: something annotated as an addition
+            # sits inside a chain, and removing it would do more harm
+            # than leaving it.
+            log.warning(
+                "%d declared tag/linker residue(s) are not at a chain "
+                "terminus and were kept, because removing them would "
+                "break the backbone: %s",
+                len(interior),
+                ", ".join(f"{c}:{n}{i}" for c, n, i in sorted(interior)),
+            )
+    elif tag_residues and not config.strip_tags:
+        log.warning(
+            "%d declared tag/linker residue(s) kept because strip_tags is "
+            "off; a pose that rests on them is an artifact of the construct",
+            len({(c, int(n), i) for c, n, i in tag_residues}),
+        )
+
     # -- clean ---------------------------------------------------------------
     atoms = receptor.clean_structure(
         structure,
@@ -297,6 +365,7 @@ def prepare_receptor(
         keep_het=keep_het,
         keep_waters=config.keep_waters,
         altloc=config.altloc,
+        drop_residues=drop_residues,
         record=record,
     )
     cleaned_pdb = write_pdb(atoms, workdir / "receptor_clean.pdb")
@@ -738,7 +807,12 @@ def run_screen(config: Config) -> Outcome:
     # mixes a well-folded domain with disordered tails.
     _check_predicted_confidence(config, structure, box, validation)
 
-    receptor_result = prepare_receptor(config, structure=structure, box=box)
+    receptor_result = prepare_receptor(
+        config,
+        structure=structure,
+        box=box,
+        tag_residues=_declared_tag_residues(variant_results),
+    )
     validate.check_pdbqt(
         validation, receptor_result.pdbqt_path, kind="receptor"
     )

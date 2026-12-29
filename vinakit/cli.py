@@ -90,6 +90,13 @@ def _add_receptor_options(parser: argparse.ArgumentParser) -> None:
         help="retain crystallographic waters",
     )
     group.add_argument(
+        "--keep-tags", dest="strip_tags", action="store_false", default=None,
+        help="retain purification tags and cloning linkers. They are "
+        "removed by default: a tag is not part of the protein being "
+        "studied, and a pose resting on one is an artifact of the "
+        "construct, not a finding.",
+    )
+    group.add_argument(
         "--chains", help="comma-separated chains to keep, e.g. A,B"
     )
     group.add_argument(

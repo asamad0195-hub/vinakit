@@ -47,6 +47,12 @@ class Config:
     # -- receptor preparation ----------------------------------------------
     ph: float = defaults.DEFAULT_PH
     keep_het: list[str] = field(default_factory=list)
+    #: Strip purification tags and cloning linkers from the receptor.
+    #: On by default: standard practice when preparing a structure for
+    #: docking, because a tag is absent from the protein the result is
+    #: meant to describe and its flexible, exposed residues score well
+    #: for no biological reason.
+    strip_tags: bool = True
     keep_waters: bool = False
     chains: Optional[list[str]] = None
     #: Which altloc to keep when a residue has several. "A" is the
