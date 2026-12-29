@@ -88,6 +88,92 @@ async function openRun(page) {
   await page.waitForTimeout(300);
   check(await page.getByRole('dialog').count() === 0, 'escape did not close the palette');
 
+  // ---- nothing hides content it cannot scroll to ------------------
+  //
+  // The general form of a bug this interface has now had twice: a box
+  // whose content is taller than it is, with no way to scroll to the
+  // rest. Collapsible panels introduced it (overflow:hidden in front of
+  // a scroller), then a flex-1 panel kept it (a 115px box holding 127px
+  // of table rows). Both looked fine -- a long page ends somewhere, and
+  // the missing part is below the fold either way. Measuring is the only
+  // way to see it.
+  const hidden = await page.evaluate(() => {
+    const bad = [];
+    for (const el of document.querySelectorAll('*')) {
+      if (el.scrollHeight <= el.clientHeight + 4) continue;
+      if (el.clientHeight < 40) continue;
+      const scrolls = (node) => {
+        const o = getComputedStyle(node).overflowY;
+        return o === 'auto' || o === 'scroll';
+      };
+      if (scrolls(el)) continue;
+      // overflow:visible does not clip -- the content spills and some
+      // ancestor scrolls it. Only a hidden/clip box actually loses it.
+      const o = getComputedStyle(el).overflowY;
+      if (o === 'visible') continue;
+      bad.push(
+        `${el.tagName.toLowerCase()}.${el.className.toString().slice(0, 36)} ` +
+          `hides ${el.scrollHeight - el.clientHeight}px`,
+      );
+    }
+    return bad.slice(0, 5);
+  });
+  check(hidden.length === 0, `content hidden with no way to scroll to it: ${hidden.join('; ')}`);
+
+  // The ranked table must have room to be read, not merely to exist.
+  //
+  // Reachability is not the test, and neither is counting rows. The
+  // panel was `flex-1` with a 16rem floor, leaving a 115px window on a
+  // 127px table: every row could still be scrolled to, and 115px is
+  // nearly three 39px rows, so both of those checks passed while a
+  // two-row table showed neither row in full. The 12px that went missing
+  // were the header.
+  //
+  // What is actually expected is simpler: a table small enough to fit
+  // should not be scrolled at all. The page below it has room and main
+  // scrolls, so cutting it buys nothing.
+  const table = await page.evaluate(() => {
+    // Scoped to the ranked-compounds panel. The first tbody in the
+    // document belongs to the binding-modes table in the detail column,
+    // which has plenty of room and made this check pass against the very
+    // layout it was written to catch.
+    const panel = [...document.querySelectorAll('section')].find((s) =>
+      /Ranked compounds/.test(s.textContent || ''),
+    );
+    const element = panel && panel.querySelector('table');
+    if (!element) return null;
+    let box = element.parentElement;
+    while (box) {
+      const o = getComputedStyle(box).overflowY;
+      if (o === 'auto' || o === 'scroll') break;
+      box = box.parentElement;
+    }
+    if (!box) return { unbounded: true };
+    return {
+      needs: element.getBoundingClientRect().height,
+      has: box.clientHeight,
+      rows: element.querySelectorAll('tbody tr').length,
+      limit: window.innerHeight * 0.5,
+    };
+  });
+
+  if (table && !table.unbounded) {
+    if (table.needs <= table.limit) {
+      check(
+        table.has >= table.needs - 2,
+        `the ranked table is cut: ${Math.round(table.has)}px of window for ` +
+          `${Math.round(table.needs)}px of table (${table.rows} rows), and it ` +
+          `is small enough to fit`,
+      );
+    } else {
+      // Too tall to show whole. It may scroll, but not through a slot.
+      check(
+        table.has >= 200,
+        `the ranked table scrolls through only ${Math.round(table.has)}px`,
+      );
+    }
+  }
+
   // ---- colours can be changed without a native dialog -------------
   //
   // input[type=color] opens the operating system's colour picker, and an

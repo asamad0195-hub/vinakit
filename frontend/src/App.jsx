@@ -1125,9 +1125,16 @@ function ResultsPage(props) {
             {showSummary ? 'Hide report' : 'Show report'}
           </Button>
         }
+        /* Sized by its contents, not by what the viewer left over.
+           `flex-1` made this a 16rem box sharing the leftover height, so
+           a two-row table got a 115px scroller for 127px of rows and
+           neither row was fully visible -- the page below had room and
+           main already scrolls. It still caps, so a 500-compound screen
+           scrolls its table instead of burying everything under it. */
         className={cx(
-          'flex-1',
+          'shrink-0',
           viewSize === 'minimised' ? 'min-h-[24rem]' : 'min-h-[16rem]',
+          'max-h-[75vh]',
         )}
       >
         {showSummary ? (
