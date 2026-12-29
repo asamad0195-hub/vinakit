@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -115,15 +116,62 @@ def choose_backend(preference: str = "auto") -> str:
     if deps.have("vina_binary"):
         return "binary"
 
-    raise DockingError(
-        "AutoDock Vina is not available.\n"
-        "  Install the binary : brew install autodock-vina\n"
-        "    or download from https://github.com/ccsb-scripps/"
-        "AutoDock-Vina/releases\n"
-        "  Or the bindings    : python -m pip install vina\n"
-        "    (needs Boost and SWIG; often fails on macOS arm64, in which "
-        "case use the binary)"
-    )
+    raise DockingError(_no_vina_message())
+
+
+def _no_vina_message() -> str:
+    """Why Vina was not found, where it was looked for, and what to do.
+
+    The old wording told everybody to run ``brew install``, which is not a
+    command on Windows and not the usual answer on Linux, and it never
+    mentioned ``VINAKIT_VINA`` -- the override that exists for exactly the
+    case where a binary is already on the machine somewhere this does not
+    look. Somebody holding a working Vina was told to install another one.
+    """
+    looked = ["PATH"]
+    if getattr(sys, "frozen", False):
+        looked.insert(0, "the folder holding this application")
+
+    lines = [
+        "AutoDock Vina is not available.",
+        f"  Looked in: {', '.join(looked)}.",
+        "",
+        "  If Vina is already on this machine, point at it directly:",
+    ]
+    if os.name == "nt":
+        lines += [
+            '    set VINAKIT_VINA=C:\\path\\to\\vina.exe',
+            "    (or setx to keep it for future sessions)",
+            "",
+            "  To install one:",
+            "    python packaging/install_vina.py",
+            "    or download from "
+            "https://github.com/ccsb-scripps/AutoDock-Vina/releases",
+        ]
+    else:
+        manager = (
+            "brew install autodock-vina"
+            if sys.platform == "darwin"
+            else "conda install -c conda-forge vina"
+        )
+        lines += [
+            "    export VINAKIT_VINA=/path/to/vina",
+            "",
+            "  To install one:",
+            f"    {manager}",
+            "    or python packaging/install_vina.py",
+            "    or download from "
+            "https://github.com/ccsb-scripps/AutoDock-Vina/releases",
+        ]
+    lines += [
+        "",
+        "  The Python bindings also work: python -m pip install vina",
+        "    (needs Boost and SWIG, and often fails on macOS arm64 --",
+        "     prefer the binary there)",
+        "",
+        "  vinakit doctor reports which of these it can see.",
+    ]
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
