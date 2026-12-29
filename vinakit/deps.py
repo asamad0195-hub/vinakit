@@ -114,20 +114,63 @@ class Dependency:
 # ---------------------------------------------------------------------------
 
 
+def _system_binary_dirs() -> "list[Path]":
+    """Where a package manager or installer puts binaries on this system.
+
+    Only consulted after PATH. These are the directories a GUI's cut-down
+    PATH leaves out, not a licence to prefer a stray binary over the one
+    the user's shell would pick.
+    """
+    if os.name == "nt":
+        dirs = []
+        for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+            base = os.environ.get(variable, "").strip()
+            if base:
+                dirs.append(Path(base) / "AutoDock Vina" / "bin")
+                dirs.append(Path(base) / "AutoDock Vina")
+        return dirs
+    return [
+        Path("/opt/homebrew/bin"),   # Homebrew, Apple silicon
+        Path("/usr/local/bin"),      # Homebrew on Intel, and Vina's own installer
+        Path("/opt/local/bin"),      # MacPorts
+        Path("/usr/bin"),
+        Path.home() / ".local" / "bin",
+    ]
+
+
 def find_vina() -> Optional[str]:
     """Locate the AutoDock Vina executable.
 
-    PATH alone is not enough once the app is frozen. A bundle hands
-    somebody a folder with no install step and therefore no opportunity to
-    put anything on PATH, so a Vina shipped beside the executable -- which
-    is the only way a bundle can dock at all -- would never be found.
+    PATH alone is not enough, for two separate reasons.
+
+    A frozen bundle hands somebody a folder with no install step and
+    therefore no opportunity to put anything on PATH, so a Vina shipped
+    beside the executable -- the only way a bundle can dock at all --
+    would never be found.
+
+    And a GUI application does not inherit the shell's PATH. Launched
+    from the Finder or the Dock, a macOS app gets launchd's PATH, which
+    is ``/usr/bin:/bin:/usr/sbin:/sbin`` unless somebody has changed it:
+    no ``/usr/local/bin``, no ``/opt/homebrew/bin``. Vina's own macOS
+    installer puts the binary in ``/usr/local/bin``, so the app would
+    report "not on PATH" for a Vina that is installed, executable and
+    working in the user's terminal -- which is the most confusing way a
+    dependency can fail, because every check the user runs by hand
+    passes. Searching the standard locations directly is what makes the
+    answer the same from a shell and from the Dock.
+
     Checked in order:
 
       1. ``VINAKIT_VINA``, for a specific build, e.g. to reproduce an old
          result against the version that produced it.
       2. Beside the running executable, and in a PyInstaller bundle's
          unpacked directory. Both are the frozen app's own copy.
-      3. PATH, which is the normal answer for a conda or Homebrew install.
+      3. The directory holding the running interpreter -- for a conda or
+         virtualenv install, this environment's own Vina, preferred over
+         any other so the binary matches the rest of the environment.
+      4. PATH, the normal answer for a shell.
+      5. The usual system locations, for a GUI that was handed a PATH
+         too small to contain them.
     """
     override = os.environ.get("VINAKIT_VINA", "").strip()
     if override:
@@ -139,25 +182,44 @@ def find_vina() -> Optional[str]:
         log.warning("VINAKIT_VINA is set to %s, which is not executable", override)
 
     names = ("vina.exe", "vina") if os.name == "nt" else ("vina",)
-    roots: list[Path] = []
+
+    def _first_executable(roots: "list[Path]") -> Optional[str]:
+        for root in roots:
+            for name in names:
+                candidate = root / name
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+        return None
+
+    bundled: list[Path] = []
     if getattr(sys, "frozen", False):
-        roots.append(Path(sys.executable).parent)
+        bundled.append(Path(sys.executable).parent)
         meipass = getattr(sys, "_MEIPASS", "")
         if meipass:
-            roots.append(Path(meipass))
-    for root in roots:
-        for name in names:
-            candidate = root / name
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
+            bundled.append(Path(meipass))
+    found = _first_executable(bundled)
+    if found:
+        return found
 
-    return shutil.which("vina")
+    # This environment's own copy. Not resolve(): a virtualenv's python
+    # is a symlink to the base interpreter, and resolving it would point
+    # at the base installation instead of the environment that actually
+    # holds the binary.
+    found = _first_executable([Path(sys.executable).parent])
+    if found:
+        return found
+
+    found = shutil.which("vina")
+    if found:
+        return found
+
+    return _first_executable(_system_binary_dirs())
 
 
 def _probe_vina_binary() -> tuple[bool, str]:
     path = find_vina()
     if not path:
-        return False, "not on PATH"
+        return False, "not found on PATH or in the usual install locations"
     try:
         out = subprocess.run(
             [path, "--version"],
