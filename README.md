@@ -634,9 +634,36 @@ Repair policy, deliberately conservative:
 - **Incomplete side chains: truncated to ALA/GLY, recorded per residue.**
   Not rebuilt — see the table at the top. Nothing is invented and the
   backbone is kept.
-- **Catalytic metals within 8 Å of the box are retained by default.** The
-  report also states plainly that Vina has no metal-coordination term, so a
-  metal-dependent site is qualitative at best.
+- **The best-resolved copy of each chain is kept.** Crystals usually hold
+  several copies of one protein, rarely equally well resolved. Copies are
+  grouped by SEQRES, and the copy with fewest missing residues wins — ties
+  broken by observed length, then by name, so the choice is reproducible.
+  Chains with *different* sequences are all kept: a structure with two
+  distinct chains is a complex, not a set of copies, and reducing a
+  kinase–cyclin pair to its better-resolved chain would delete half the
+  protein and move the site. `--keep-all-chains` retains everything, which
+  is the right choice when the site lies at an interface between copies.
+- **Purification tags and cloning linkers are removed**, read from SEQADV
+  rather than guessed at — a run of histidines is not necessarily a tag, and
+  a tag is not necessarily histidines. Only runs reaching a chain terminus
+  are removed, since deleting an annotated residue mid-chain would leave a
+  false chain break.
+- **Every heteroatom is removed**: waters, buffers, cryoprotectants,
+  cofactors, metals and the co-crystal ligand alike. This follows the usual
+  convention, and `--keep-het` or `--keep-metals` puts one back. It is not
+  free — removing a catalytic metal leaves a hole the size of the ion — so
+  each pose is checked against the positions of what was removed, and one
+  that settles into such a space is reported with the distance. A metal or
+  cofactor raises a warning, since it is part of the biological state and
+  the space is empty only in the model; a buffer component or cryoprotectant
+  is noted rather than warned about, since it is absent in the cell and the
+  pocket is genuinely available. The report also states plainly that Vina
+  has no metal-coordination term, so a metal-dependent site is qualitative
+  at best.
+- **Co-crystal ligand coordinates are kept**, in `receptor/cocrystal_ligands/`.
+  The ligand is not part of the receptor — the site must be empty for a pose
+  to enter it — but its coordinates are the best evidence in the file of
+  where the site is and what a real binder looks like there.
 
 ### Is it the protein you think it is?
 
@@ -717,6 +744,12 @@ Priority: co-crystal ligand → SITE records / REMARK 800 → `--site-residues`
 RDKit sanitise → largest-fragment (salt stripping) → Dimorphite-DL protomers
 at pH ± 0.5 → stereoisomer enumeration for *unspecified* centres → ETKDGv3
 (seeded) → MMFF94 → Meeko PDBQT.
+
+This runs for every input, SDF included. An SDF already carrying 3D
+coordinates is re-embedded and minimised rather than docked as deposited:
+those coordinates may come from a different force field, a different
+protonation state, or a crystal environment, and Vina will not correct any
+of it.
 
 Minimisation is kept for a specific reason: Vina samples torsions only, so
 bond lengths, bond angles and **ring conformations** come from the input and

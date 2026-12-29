@@ -57,6 +57,12 @@ class Config:
     #: convention in docking is that every heteroatom leaves the
     #: receptor. Name one with keep_het to put it back.
     keep_metals: bool = False
+    #: How chains are picked when none is named. "completeness" keeps
+    #: the best-resolved copy of each distinct sequence, so a homodimer
+    #: collapses to one chain and a genuine complex survives. "all"
+    #: keeps every chain -- the right choice when the site lies at an
+    #: interface between copies.
+    chain_selection: str = "completeness"
     keep_waters: bool = False
     chains: Optional[list[str]] = None
     #: Which altloc to keep when a residue has several. "A" is the
@@ -193,6 +199,7 @@ class Config:
             ("protonation_backend", {"auto", "pdbfixer", "obabel", "reduce"}),
             ("pdbqt_backend", {"auto", "meeko", "prepare_receptor4", "obabel"}),
             ("model_gaps", {"auto", "always", "never"}),
+            ("chain_selection", {"completeness", "all"}),
             ("modeller_refine", {"fast", "slow", "very_slow"}),
             ("vina_backend", {"auto", "python", "binary"}),
             ("scoring", {"vina", "vinardo", "ad4"}),

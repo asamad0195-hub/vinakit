@@ -112,8 +112,66 @@ def _choose_model(structure: Structure, config: Config) -> int:
     )
 
 
+def _most_complete_chains(
+    structure: Structure,
+    reconciliation,
+    chains: "list[str]",
+) -> "tuple[list[str], list[str]]":
+    """Keep the best-resolved copy of each distinct sequence.
+
+    Crystals routinely hold several copies of the same protein, and they
+    are rarely equally well resolved: one copy may be missing a loop the
+    others have. Docking against all of them wastes the search and lets
+    a pose settle in a worse copy, so the most complete copy is kept.
+
+    Copies are grouped by SEQRES sequence rather than simply taking the
+    single most complete chain in the file, because a structure with two
+    *different* chains is a complex, not a set of copies. Reducing a
+    kinase-cyclin pair to whichever chain happens to be better resolved
+    would delete half the protein and move the site. One representative
+    of each distinct sequence is kept, so a homodimer collapses to one
+    chain and a genuine complex survives intact.
+
+    Returns (kept, dropped).
+    """
+    by_sequence: dict[str, list[str]] = {}
+    for chain in chains:
+        sequence = (structure.seqres.get(chain) or "").strip().upper()
+        # No SEQRES means no way to tell a copy from a different protein.
+        # Keyed by chain id, such a chain forms its own group and is kept.
+        key = sequence if sequence else f"\x00{chain}"
+        by_sequence.setdefault(key, []).append(chain)
+
+    def missing(chain: str) -> int:
+        return reconciliation.chains[chain].n_missing_residues
+
+    def observed(chain: str) -> int:
+        return reconciliation.chains[chain].observed_length
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for group in by_sequence.values():
+        if len(group) == 1:
+            kept.append(group[0])
+            continue
+        # A chain the reconciliation could not assess has no missing
+        # count to compare. Treating "unknown" as zero would let it beat
+        # a chain known to be complete, and deleting a chain nothing is
+        # known about is the dangerous error, so the whole group stays.
+        if any(c not in reconciliation.chains for c in group):
+            kept.extend(group)
+            continue
+        # Fewest missing residues; then the longest observed chain; then
+        # the first by name, so the choice is reproducible.
+        best = sorted(group, key=lambda c: (missing(c), -observed(c), c))[0]
+        kept.append(best)
+        dropped.extend(c for c in group if c != best)
+
+    return sorted(kept), sorted(dropped)
+
+
 def _choose_chains(
-    structure: Structure, config: Config, model: int
+    structure: Structure, config: Config, model: int, reconciliation=None
 ) -> Optional[list[str]]:
     """Pick chains to keep."""
     if config.chains:
@@ -124,15 +182,39 @@ def _choose_chains(
         return None
 
     if not config.interactive:
-        log.warning(
-            "the structure has %d chains (%s) and all were kept. If the "
-            "binding site lies at a chain interface this is correct; if the "
-            "chains are independent copies, docking against all of them "
-            "wastes effort and can let a pose settle in the wrong copy.",
-            len(chains),
-            ", ".join(chains),
+        if config.chain_selection == "all" or reconciliation is None:
+            log.warning(
+                "the structure has %d chains (%s) and all were kept. If "
+                "the binding site lies at a chain interface this is "
+                "correct; if the chains are independent copies, docking "
+                "against all of them wastes effort and can let a pose "
+                "settle in the wrong copy.",
+                len(chains),
+                ", ".join(chains),
+            )
+            return None
+
+        kept, dropped = _most_complete_chains(structure, reconciliation, chains)
+        if not dropped:
+            return None
+
+        detail = ", ".join(
+            f"{c} ({reconciliation.chains[c].n_missing_residues} missing)"
+            if c in reconciliation.chains else c
+            for c in kept
         )
-        return None
+        log_decision(
+            log,
+            f"keeping chain(s) {', '.join(kept)} and dropping "
+            f"{', '.join(dropped)}",
+            f"the dropped chain(s) are copies of a kept one and are no "
+            f"better resolved. Kept: {detail}. Docking against every copy "
+            "wastes the search and lets a pose settle in a worse-resolved "
+            "copy of the same site. Use --chains to choose, or "
+            "--keep-all-chains to retain them all -- which is the right "
+            "choice if the site lies at an interface between copies.",
+        )
+        return kept
 
     sizes = {
         chain: sum(1 for r in structure.polymer_residues(model) if r.chain == chain)
@@ -402,7 +484,7 @@ def prepare_receptor(
             "no metal-coordination term"
         )
 
-    chains = _choose_chains(structure, config, model)
+    chains = _choose_chains(structure, config, model, reconciliation)
 
     # -- purification tags and cloning linkers -------------------------------
     # Removing these is routine in receptor preparation for docking. The
@@ -505,21 +587,51 @@ def prepare_receptor(
         "pdbqt": str(pdbqt_path),
     }
 
-    # -- extract the native ligand for the redocking control -----------------
+    # -- keep the co-crystal ligand's coordinates ----------------------------
+    # The ligand itself is stripped from the receptor along with every
+    # other heteroatom, which is what docking wants: the site must be
+    # empty for a pose to enter it. Its coordinates are still the best
+    # evidence in the file of where the site is and what a real binder
+    # looks like there, so they are written out rather than discarded.
+    # Saved for every run, not just the ones whose box came from the
+    # ligand, because the comparison is worth having either way.
     native_pdb: Optional[Path] = None
     native_resname = ""
     if box.source == "ligand":
         native_resname = box.detail.split(":")[0].split()[0]
-        native_atoms = [
-            atom
-            for residue in structure.het_residues(model)
-            if residue.resname.upper() == native_resname.upper()
-            for atom in residue.heavy_atoms()
-        ]
-        if native_atoms:
+
+    ligand_dir = workdir / "cocrystal_ligands"
+    saved_ligands: list[str] = []
+    for residue in structure.het_residues(model):
+        resname = residue.resname.upper()
+        if resname in defaults.BUFFER_HET or resname in defaults.BUFFER_IONS:
+            continue
+        if resname in defaults.CATALYTIC_METALS:
+            continue
+        heavy = list(residue.heavy_atoms())
+        # A ligand worth recording has a skeleton; a single stray atom is
+        # an ion or a modelling artifact, not a binder.
+        if len(heavy) < 6:
+            continue
+        ligand_dir.mkdir(parents=True, exist_ok=True)
+        written = write_pdb(
+            heavy,
+            ligand_dir / f"{resname}_{residue.chain}{residue.resseq}.pdb",
+        )
+        saved_ligands.append(written.name)
+        if native_resname and resname == native_resname.upper() and native_pdb is None:
             native_pdb = write_pdb(
-                native_atoms, workdir / f"native_{native_resname}.pdb"
+                heavy, workdir / f"native_{native_resname}.pdb"
             )
+
+    if saved_ligands:
+        record.cocrystal_ligands = sorted(saved_ligands)
+        log.info(
+            "kept the coordinates of %d co-crystal ligand(s) in %s; they "
+            "are not part of the receptor",
+            len(saved_ligands),
+            ligand_dir.name,
+        )
 
     return ReceptorResult(
         structure=structure,

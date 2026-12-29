@@ -90,6 +90,14 @@ def _add_receptor_options(parser: argparse.ArgumentParser) -> None:
         help="retain crystallographic waters",
     )
     group.add_argument(
+        "--keep-all-chains", dest="chain_selection", action="store_const",
+        const="all", default=None,
+        help="retain every chain. By default, when several chains are "
+        "copies of the same sequence, only the best-resolved copy is "
+        "kept; distinct chains are always kept. Use this when the site "
+        "lies at an interface between copies.",
+    )
+    group.add_argument(
         "--keep-metals", dest="keep_metals", action="store_true", default=None,
         help="retain catalytic metals near the site. By default every "
         "heteroatom is removed, as is usual before docking; a pose that "

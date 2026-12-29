@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "vinakit"
 version = "0.1.0"
-description = "An AutoDock Vina workflow toolkit and desktop app for structure-based virtual screening"
+description = "An AutoDock Vina workflow toolkit and desktop app for structure-based virtual screening: prepares the receptor to the usual standard (best-resolved chain copy, MODELLER-rebuilt loops, tags and all heteroatoms removed), minimises ligands in 3D, docks, and reports what each choice cost"
 readme = "README.md"
 requires-python = ">=3.10"
 # A plain SPDX string, not a table: setuptools deprecated the table form
