@@ -33,10 +33,13 @@ cheap everywhere and they are the only guard on Windows.
 
 from __future__ import annotations
 
+import importlib.util
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -84,6 +87,11 @@ def test_blas_is_reachable_after_importing_vinakit():
     assert "blas ok" in done.stdout
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("matplotlib") is None,
+    reason="matplotlib is not installed; this checks how its native "
+    "libraries load, not whether figures are available",
+)
 def test_matplotlib_can_draw_a_histogram():
     """The call path that actually failed, end to end.
 

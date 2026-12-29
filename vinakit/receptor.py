@@ -60,6 +60,18 @@ class PreparationRecord:
     het_removed: dict[str, int] = field(default_factory=dict)
     het_kept: dict[str, int] = field(default_factory=dict)
     zero_occupancy_removed: int = 0
+    #: Expression-tag and cloning-linker residues dropped, "A:-16 GLY".
+    tag_residues_removed: list[str] = field(default_factory=list)
+    #: Every heteroatom removed, with where it stood: (resname, chain,
+    #: resseq, x, y, z). Kept so a docked pose can be checked against
+    #: the holes their removal left.
+    removed_het_sites: list[tuple[str, str, int, float, float, float]] = field(
+        default_factory=list
+    )
+    #: Co-crystal ligand coordinate files written beside the receptor.
+    #: The ligands are not part of the receptor; these are kept as
+    #: evidence of where the site is and what binds there.
+    cocrystal_ligands: list[str] = field(default_factory=list)
     gap_repair: str = "not attempted"
     modeller_dope: Optional[float] = None
     protonation_backend: str = ""
@@ -89,6 +101,14 @@ class PreparationRecord:
         if self.zero_occupancy_removed:
             lines.append(
                 f"zero-occupancy atoms: {self.zero_occupancy_removed} removed"
+            )
+        if self.tag_residues_removed:
+            shown = ", ".join(self.tag_residues_removed[:8])
+            if len(self.tag_residues_removed) > 8:
+                shown += f" and {len(self.tag_residues_removed) - 8} more"
+            lines.append(
+                f"tags/linkers removed: {len(self.tag_residues_removed)} "
+                f"residue(s): {shown}"
             )
         if self.het_kept:
             lines.append(
@@ -398,6 +418,78 @@ def normalise_modified_residues(
     return atoms
 
 
+def observed_residues(
+    atoms: "Iterable[Atom]", *, model: int = 1
+) -> set[tuple[str, int, str]]:
+    """Polymer residues this structure actually has coordinates for.
+
+    A SEQADV record describes the construct, not the crystal: a tag can
+    be declared and still be entirely unobserved, which is the usual
+    outcome for a flexible terminus. Those residues are not in the
+    receptor to begin with, so they are neither removed nor a problem,
+    and reporting them as either would be noise.
+    """
+    return {
+        (a.chain, a.resseq, (a.icode or "").strip())
+        for a in atoms
+        if a.model == model and a.resname.upper() in AA3_TO_1
+    }
+
+
+def terminal_tag_residues(
+    atoms: "list[Atom]",
+    declared: "Iterable[tuple[str, int, str]]",
+    *,
+    model: int = 1,
+) -> set[tuple[str, int, str]]:
+    """Which declared tag residues can be removed without cutting a chain.
+
+    Standard practice when preparing a crystal structure for docking is
+    to strip the purification tag and cloning linker: they are an
+    artifact of the construct, they are absent from the protein the
+    result is meant to describe, and being flexible and surface-exposed
+    they offer a groove that scores well and means nothing. A docked
+    pose resting on a His-tag is a well known false positive.
+
+    Only a run of declared residues reaching a chain terminus is
+    returned. A tag is terminal by construction, so this costs nothing
+    real, and it is the difference between removing a tag and cutting a
+    backbone in half: an annotated residue in the middle of a chain is
+    an engineered insertion, and deleting it would leave two fragments
+    with a false chain break between them, which is a worse artifact
+    than the one being removed.
+    """
+    declared_set = {(c, int(n), (i or "").strip()) for c, n, i in declared}
+    if not declared_set:
+        return set()
+
+    # Residues per chain, in deposited order.
+    order: dict[str, list[tuple[int, str]]] = {}
+    for atom in atoms:
+        if atom.model != model:
+            continue
+        if atom.resname.upper() not in AA3_TO_1:
+            continue
+        key = (atom.resseq, (atom.icode or "").strip())
+        chain = order.setdefault(atom.chain, [])
+        if not chain or chain[-1] != key:
+            if key not in chain:
+                chain.append(key)
+
+    removable: set[tuple[str, int, str]] = set()
+    for chain, residues in order.items():
+        if not residues:
+            continue
+        # Walk in from each end for as long as the residues are declared.
+        for sequence in (residues, list(reversed(residues))):
+            for resseq, icode in sequence:
+                if (chain, resseq, icode) in declared_set:
+                    removable.add((chain, resseq, icode))
+                else:
+                    break
+    return removable
+
+
 def clean_structure(
     structure: Structure,
     *,
@@ -407,6 +499,7 @@ def clean_structure(
     keep_waters: bool = False,
     altloc: str = "occupancy",
     drop_zero_occupancy: bool = True,
+    drop_residues: Optional[Iterable[tuple[str, int, str]]] = None,
     record: Optional[PreparationRecord] = None,
 ) -> list[Atom]:
     """Produce the atom list for a docking-ready receptor.
@@ -417,6 +510,10 @@ def clean_structure(
     """
     record = record or PreparationRecord()
     keep_het_set = {name.strip().upper() for name in (keep_het or [])}
+    drop_set = {
+        (c, int(n), (i or "").strip()) for c, n, i in (drop_residues or ())
+    }
+    dropped_tags: dict[tuple[str, int, str], str] = {}
 
     chain_filter = set(chains) if chains else None
     kept: list[Atom] = []
@@ -450,6 +547,10 @@ def clean_structure(
 
         is_polymer = resname in AA3_TO_1
         if is_polymer:
+            key = (atom.chain, atom.resseq, (atom.icode or "").strip())
+            if key in drop_set:
+                dropped_tags[key] = resname
+                continue
             kept.append(atom)
             continue
 
@@ -459,6 +560,15 @@ def clean_structure(
             het_kept[resname] = het_kept.get(resname, 0) + 1
         else:
             het_removed[resname] = het_removed.get(resname, 0) + 1
+            record.removed_het_sites.append(
+                (resname, atom.chain, atom.resseq, atom.x, atom.y, atom.z)
+            )
+
+    if dropped_tags:
+        record.tag_residues_removed = [
+            f"{chain}:{resseq}{icode} {name}"
+            for (chain, resseq, icode), name in sorted(dropped_tags.items())
+        ]
 
     kept = normalise_modified_residues(kept, record=record)
     kept, n_resolved = resolve_altlocs(kept, altloc)
@@ -1163,6 +1273,80 @@ def to_pdbqt(
 _BAD_RES_RE = re.compile(r"Template matching failed for:\s*\[([^\]]*)\]")
 
 
+def _relax_terminal_carboxylates(
+    pdb_text: str, *, target: float = 1.33
+) -> "tuple[str, list[str]]":
+    """Lengthen C-terminal C-OXT bonds that defeat bond perception.
+
+    A carboxylate has two equivalent C-O bonds near 1.25 A. RDKit
+    perceives bonds by distance and has no formal charge to work with
+    here, so it reads both as double bonds and the carbonyl carbon comes
+    out with a valence of five -- the molecule is rejected and Meeko
+    cannot type the residue. Whether a run hits this is luck: the same
+    protein protonated with both chains present got an OXT at 1.66 A and
+    passed, and with one chain got 1.22 A and failed.
+
+    Moving OXT out to 1.33 A, the C-O single-bond length of a neutral
+    carboxylic acid, makes perception unambiguous. It shifts one
+    terminal oxygen by about a tenth of an angstrom, changes no atom
+    type that docking depends on, and is applied only after perception
+    has already failed -- never to a structure that parsed.
+
+    Returns the rewritten text and a label per residue changed.
+    """
+    lines = pdb_text.splitlines()
+    # Index the carbonyl carbon of each residue, so OXT can be measured
+    # against the atom it is bonded to.
+    carbons: dict[tuple[str, str, str], tuple[float, float, float]] = {}
+    for line in lines:
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        if line[12:16].strip().upper() != "C":
+            continue
+        key = (line[21], line[22:26], line[26])
+        try:
+            carbons[key] = (
+                float(line[30:38]), float(line[38:46]), float(line[46:54])
+            )
+        except ValueError:
+            continue
+
+    changed: list[str] = []
+    out: list[str] = []
+    for line in lines:
+        if (
+            line.startswith(("ATOM", "HETATM"))
+            and line[12:16].strip().upper() == "OXT"
+        ):
+            key = (line[21], line[22:26], line[26])
+            carbon = carbons.get(key)
+            if carbon is not None:
+                try:
+                    x = float(line[30:38])
+                    y = float(line[38:46])
+                    z = float(line[46:54])
+                except ValueError:
+                    out.append(line)
+                    continue
+                cx, cy, cz = carbon
+                distance = ((x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2) ** 0.5
+                if 0.5 < distance < 1.28:
+                    scale = target / distance
+                    nx = cx + (x - cx) * scale
+                    ny = cy + (y - cy) * scale
+                    nz = cz + (z - cz) * scale
+                    line = (
+                        line[:30] + f"{nx:8.3f}{ny:8.3f}{nz:8.3f}" + line[54:]
+                    )
+                    changed.append(
+                        f"{line[21]}:{line[22:26].strip()} "
+                        f"{line[17:20].strip()} ({distance:.2f}->{target:.2f} A)"
+                    )
+        out.append(line)
+
+    return "\n".join(out) + ("\n" if pdb_text.endswith("\n") else ""), changed
+
+
 def _pdbqt_meeko(
     pdb_in: Path,
     pdbqt_out: Path,
@@ -1225,6 +1409,35 @@ def _pdbqt_meeko(
     path = _attempt()
     if path is not None:
         return path
+
+    # A carboxylate that defeats bond perception is a geometry problem,
+    # not a template problem, so it is tried before the template route.
+    if "unable to build rdkit mol" in (reasons[-1] if reasons else ""):
+        relaxed, changed = _relax_terminal_carboxylates(pdb_text)
+        if changed:
+            kept_text = pdb_text
+            pdb_text = relaxed
+            path = _attempt()
+            if path is not None:
+                log_decision(
+                    log,
+                    f"lengthened {len(changed)} C-terminal C-OXT bond(s) "
+                    "so the carboxylate could be typed",
+                    "a carboxylate's two C-O bonds are both near 1.25 A, "
+                    "which RDKit reads as two double bonds, leaving the "
+                    "carbonyl carbon five-valent and the residue "
+                    "untypable. The oxygen was moved out to the "
+                    "single-bond length of a neutral carboxylic acid. "
+                    "Affected: " + ", ".join(changed[:6])
+                    + (" ..." if len(changed) > 6 else ""),
+                )
+                record.warnings.append(
+                    f"{len(changed)} C-terminal carboxylate(s) adjusted by "
+                    "~0.1 A so Meeko could assign atom types: "
+                    + ", ".join(changed)
+                )
+                return path
+            pdb_text = kept_text
 
     # Identify the residues Meeko could not match.
     bad_residues: list[str] = []

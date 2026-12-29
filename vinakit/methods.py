@@ -106,6 +106,8 @@ class RunFacts:
     vinakit_version: str = ""
     #: What could not be determined. Reported, never guessed at.
     gaps: list[str] = field(default_factory=list)
+    #: Check warnings, verbatim from the run's summary.
+    warnings: list[str] = field(default_factory=list)
 
     def section(self, name: str) -> dict[str, str]:
         return self.sections.get(name, {})
@@ -149,6 +151,11 @@ def _parse_summary(path: Path, facts: RunFacts) -> None:
             facts.sections.setdefault(current, {})
             previous_blank = False
             continue
+        stripped = line.strip()
+        if stripped.startswith("[WARN]"):
+            text = stripped[len("[WARN]"):].strip()
+            if text and text not in facts.warnings:
+                facts.warnings.append(text)
         previous_blank = False
         if current and ":" in line:
             key, _, value = line.partition(":")
@@ -320,6 +327,42 @@ def _receptor_paragraph(facts: RunFacts, keys: list[str]) -> str:
         removed.append(f"the heteroatom{'s' if ',' in het else ''} {names}")
     if removed:
         out.append(f"{_cap(_join(removed))} were removed.")
+
+    # State the convention explicitly. A reader cannot tell from a list
+    # of removed residue names whether a cofactor was considered and
+    # kept or never considered at all, and that is the difference
+    # between a prepared receptor and a stripped one.
+    if het or rec.get("waters removed", "0") not in ("", "0"):
+        out.append(
+            "All heteroatoms, including any metals and cofactors, were "
+            "removed before docking, so the receptor comprises protein "
+            "atoms only."
+        )
+
+    tags = rec.get("tags/linkers removed", "")
+    if tags:
+        count = tags.split()[0]
+        out.append(
+            f"{_cap(_plural(count, 'residue'))} belonging to the "
+            "expression tag and cloning linker were removed, as they are "
+            "features of the construct rather than of the protein."
+        )
+
+    # The price of the convention, where the run actually paid it.
+    occupied = [
+        w for w in facts.warnings
+        if "removed during receptor preparation" in w
+        or "pose-in-removed-het" in w
+    ]
+    if occupied:
+        out.append(
+            "A caveat applies to this run: one or more docked poses "
+            "occupy space vacated by a removed heteroatom. That volume "
+            "is available only because the heteroatom was stripped, so "
+            "the corresponding scores reward a cavity in the model "
+            "rather than a pocket in the protein, and should not be "
+            "read as evidence of binding at that position."
+        )
 
     altloc = rec.get("altloc policy", "")
     if altloc:

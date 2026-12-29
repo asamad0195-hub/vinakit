@@ -298,6 +298,26 @@ cannot ask, it refuses rather than guessing.**
 
 ---
 
+## Changing the interface
+
+`frontend/` holds the React sources; they compile into
+`vinakit/app/static/`, and that bundle is committed, because an installed
+copy has to run without Node. Editing the sources therefore changes
+nothing anybody runs until it is rebuilt:
+
+```bash
+vinakit build-app          # --check reports without building
+```
+
+Use that rather than `npm run build` directly: Node is often installed
+inside the project's conda environment rather than on PATH, where a
+plain `npm` reports `command not found` on a machine that has it.
+`build-app` looks beside the running interpreter first.
+
+Forgetting fails silently — the page looks normal and serves the old
+code — so `vinakit doctor` reports it, the server says so at startup,
+and `validation/test_webbuild.py` fails rather than warns.
+
 ## Installation
 
 Full instructions, including the standalone bundle, are in
@@ -392,6 +412,41 @@ Python on ARM64 hardware reports `AMD64` and looks like a plain desktop.
 MODELLER, used only for rebuilding short missing loops, needs a free
 academic licence key from <https://salilab.org/modeller/>. **It does not
 need to live in the same environment as RDKit** — see the bridge below.
+
+#### Telling MODELLER its licence key
+
+MODELLER keeps its key in a `license = ...` line inside its own
+installation, so the key is per-install and per-machine: a fresh conda
+environment, or this repository cloned onto a second computer, arrives
+with the placeholder `XXXX` and refuses to run until that file is
+edited. `vinakit` can do the editing:
+
+```bash
+KEY_MODELLER=YOUR_KEY vinakit modeller-key --save --apply
+```
+
+`--save` records the key under your own config directory
+(`~/.config/vinakit/modeller.key`, mode `600`; `%APPDATA%\vinakit\` on
+Windows) so later environments can be set up with just:
+
+```bash
+vinakit modeller-key --apply
+```
+
+`--apply` writes the key into every MODELLER installation that is still
+on the placeholder; add `--force` to overwrite one that already has a
+key. With no options the command reports which installations are keyed
+and never prints the key itself.
+
+**The key is never stored in this repository.** A MODELLER academic
+licence is issued to one person and may not be passed on, so committing
+it would both publish a credential and breach the licence. Only the
+mechanism above is in version control; the key travels in your
+environment or in that config file.
+
+An installed-but-unlicensed MODELLER imports fine and only fails when it
+builds an `Environ()`, which is why `vinakit doctor` distinguishes the
+two cases rather than reporting both as missing.
 
 ### Check what you have
 
@@ -599,9 +654,36 @@ Repair policy, deliberately conservative:
 - **Incomplete side chains: truncated to ALA/GLY, recorded per residue.**
   Not rebuilt — see the table at the top. Nothing is invented and the
   backbone is kept.
-- **Catalytic metals within 8 Å of the box are retained by default.** The
-  report also states plainly that Vina has no metal-coordination term, so a
-  metal-dependent site is qualitative at best.
+- **The best-resolved copy of each chain is kept.** Crystals usually hold
+  several copies of one protein, rarely equally well resolved. Copies are
+  grouped by SEQRES, and the copy with fewest missing residues wins — ties
+  broken by observed length, then by name, so the choice is reproducible.
+  Chains with *different* sequences are all kept: a structure with two
+  distinct chains is a complex, not a set of copies, and reducing a
+  kinase–cyclin pair to its better-resolved chain would delete half the
+  protein and move the site. `--keep-all-chains` retains everything, which
+  is the right choice when the site lies at an interface between copies.
+- **Purification tags and cloning linkers are removed**, read from SEQADV
+  rather than guessed at — a run of histidines is not necessarily a tag, and
+  a tag is not necessarily histidines. Only runs reaching a chain terminus
+  are removed, since deleting an annotated residue mid-chain would leave a
+  false chain break.
+- **Every heteroatom is removed**: waters, buffers, cryoprotectants,
+  cofactors, metals and the co-crystal ligand alike. This follows the usual
+  convention, and `--keep-het` or `--keep-metals` puts one back. It is not
+  free — removing a catalytic metal leaves a hole the size of the ion — so
+  each pose is checked against the positions of what was removed, and one
+  that settles into such a space is reported with the distance. A metal or
+  cofactor raises a warning, since it is part of the biological state and
+  the space is empty only in the model; a buffer component or cryoprotectant
+  is noted rather than warned about, since it is absent in the cell and the
+  pocket is genuinely available. The report also states plainly that Vina
+  has no metal-coordination term, so a metal-dependent site is qualitative
+  at best.
+- **Co-crystal ligand coordinates are kept**, in `receptor/cocrystal_ligands/`.
+  The ligand is not part of the receptor — the site must be empty for a pose
+  to enter it — but its coordinates are the best evidence in the file of
+  where the site is and what a real binder looks like there.
 
 ### Is it the protein you think it is?
 
@@ -683,6 +765,12 @@ RDKit sanitise → largest-fragment (salt stripping) → Dimorphite-DL protomers
 at pH ± 0.5 → stereoisomer enumeration for *unspecified* centres → ETKDGv3
 (seeded) → MMFF94 → Meeko PDBQT.
 
+This runs for every input, SDF included. An SDF already carrying 3D
+coordinates is re-embedded and minimised rather than docked as deposited:
+those coordinates may come from a different force field, a different
+protonation state, or a crystal environment, and Vina will not correct any
+of it.
+
 Minimisation is kept for a specific reason: Vina samples torsions only, so
 bond lengths, bond angles and **ring conformations** come from the input and
 are frozen for the whole run. Undefined stereocentres are enumerated and
@@ -690,6 +778,16 @@ flagged rather than silently resolved — the embedder would otherwise pick one
 diastereomer at random and report it as "the compound".
 
 ### Docking
+
+**Exhaustiveness scales with the search volume** unless you set it.
+Vina's default of 8 is tuned for a tight redocking box; held fixed while
+the box grows it samples the volume progressively more thinly, and that
+does not announce itself — there is no error, only scores that move
+between seeds and a ranking that is not reproducible. A ligand-placed box
+gets around 24, a blind box over a whole protein around 88. A value you
+pass is used as given; if it is below what the box wants, the run says so
+rather than overriding you, because someone timing a quick look has a
+reason and silently taking ten times as long would be worse.
 
 Parallelised **across ligands** with `--cpu 1` per job, which is the opposite
 of Vina's own default and deliberate: `cpu` changes the number of Monte Carlo

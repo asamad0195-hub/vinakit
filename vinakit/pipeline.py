@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional, Sequence
 
 from . import (
     defaults,
@@ -112,8 +112,109 @@ def _choose_model(structure: Structure, config: Config) -> int:
     )
 
 
+def _most_complete_chains(
+    structure: Structure,
+    reconciliation,
+    chains: "list[str]",
+) -> "tuple[list[str], list[str]]":
+    """Keep the best-resolved copy of each distinct sequence.
+
+    Crystals routinely hold several copies of the same protein, and they
+    are rarely equally well resolved: one copy may be missing a loop the
+    others have. Docking against all of them wastes the search and lets
+    a pose settle in a worse copy, so the most complete copy is kept.
+
+    Copies are grouped by SEQRES sequence rather than simply taking the
+    single most complete chain in the file, because a structure with two
+    *different* chains is a complex, not a set of copies. Reducing a
+    kinase-cyclin pair to whichever chain happens to be better resolved
+    would delete half the protein and move the site. One representative
+    of each distinct sequence is kept, so a homodimer collapses to one
+    chain and a genuine complex survives intact.
+
+    Returns (kept, dropped).
+    """
+    by_sequence: dict[str, list[str]] = {}
+    for chain in chains:
+        sequence = (structure.seqres.get(chain) or "").strip().upper()
+        # No SEQRES means no way to tell a copy from a different protein.
+        # Keyed by chain id, such a chain forms its own group and is kept.
+        key = sequence if sequence else f"\x00{chain}"
+        by_sequence.setdefault(key, []).append(chain)
+
+    def missing(chain: str) -> int:
+        return reconciliation.chains[chain].n_missing_residues
+
+    def observed(chain: str) -> int:
+        return reconciliation.chains[chain].observed_length
+
+    kept: list[str] = []
+    dropped: list[str] = []
+    for group in by_sequence.values():
+        if len(group) == 1:
+            kept.append(group[0])
+            continue
+        # A chain the reconciliation could not assess has no missing
+        # count to compare. Treating "unknown" as zero would let it beat
+        # a chain known to be complete, and deleting a chain nothing is
+        # known about is the dangerous error, so the whole group stays.
+        if any(c not in reconciliation.chains for c in group):
+            kept.extend(group)
+            continue
+        # Fewest missing residues; then the longest observed chain; then
+        # the first by name, so the choice is reproducible.
+        best = sorted(group, key=lambda c: (missing(c), -observed(c), c))[0]
+        kept.append(best)
+        dropped.extend(c for c in group if c != best)
+
+    return sorted(kept), sorted(dropped)
+
+
+def _resolve_exhaustiveness(
+    config: Config, box: GridBox, *, announce: bool = True
+) -> int:
+    """How hard to search, given the box.
+
+    Vina's default of 8 is tuned for a tight redocking box. Held fixed
+    while the box grows, it samples the volume progressively more thinly,
+    and that does not announce itself: there is no error, only scores
+    that move between seeds and a ranking that is not reproducible. A
+    blind-docking box can be twenty times the volume of a pocket.
+
+    Zero means scale to the volume, which is the default. A value the
+    user set is used as given -- but if it is below what the box wants,
+    the run says so, because the cost is silent otherwise.
+    """
+    recommended = box.recommended_exhaustiveness
+    if config.exhaustiveness > 0:
+        if announce and config.exhaustiveness < recommended:
+            log.warning(
+                "exhaustiveness %d was asked for, but this box (%.0f A^3) "
+                "wants %d. Scores from an under-sampled search move "
+                "between seeds, so they are not comparable between "
+                "ligands. Leave exhaustiveness unset to scale it to the "
+                "box.",
+                config.exhaustiveness, box.volume, recommended,
+            )
+        return config.exhaustiveness
+
+    if not announce:
+        return recommended
+
+    log_decision(
+        log,
+        f"exhaustiveness = {recommended}",
+        f"scaled to the search volume ({box.volume:.0f} A^3). Vina's "
+        "default of 8 is tuned for a tight redocking box; held fixed "
+        "while the box grows it samples the volume progressively more "
+        "thinly, which shows up as scores that move between seeds rather "
+        "than as an error. Pass --exhaustiveness to set it.",
+    )
+    return recommended
+
+
 def _choose_chains(
-    structure: Structure, config: Config, model: int
+    structure: Structure, config: Config, model: int, reconciliation=None
 ) -> Optional[list[str]]:
     """Pick chains to keep."""
     if config.chains:
@@ -124,15 +225,39 @@ def _choose_chains(
         return None
 
     if not config.interactive:
-        log.warning(
-            "the structure has %d chains (%s) and all were kept. If the "
-            "binding site lies at a chain interface this is correct; if the "
-            "chains are independent copies, docking against all of them "
-            "wastes effort and can let a pose settle in the wrong copy.",
-            len(chains),
-            ", ".join(chains),
+        if config.chain_selection == "all" or reconciliation is None:
+            log.warning(
+                "the structure has %d chains (%s) and all were kept. If "
+                "the binding site lies at a chain interface this is "
+                "correct; if the chains are independent copies, docking "
+                "against all of them wastes effort and can let a pose "
+                "settle in the wrong copy.",
+                len(chains),
+                ", ".join(chains),
+            )
+            return None
+
+        kept, dropped = _most_complete_chains(structure, reconciliation, chains)
+        if not dropped:
+            return None
+
+        detail = ", ".join(
+            f"{c} ({reconciliation.chains[c].n_missing_residues} missing)"
+            if c in reconciliation.chains else c
+            for c in kept
         )
-        return None
+        log_decision(
+            log,
+            f"keeping chain(s) {', '.join(kept)} and dropping "
+            f"{', '.join(dropped)}",
+            f"the dropped chain(s) are copies of a kept one and are no "
+            f"better resolved. Kept: {detail}. Docking against every copy "
+            "wastes the search and lets a pose settle in a worse-resolved "
+            "copy of the same site. Use --chains to choose, or "
+            "--keep-all-chains to retain them all -- which is the right "
+            "choice if the site lies at an interface between copies.",
+        )
+        return kept
 
     sizes = {
         chain: sum(1 for r in structure.polymer_residues(model) if r.chain == chain)
@@ -210,6 +335,70 @@ def determine_site(config: Config) -> tuple[Structure, GridBox]:
 # ---------------------------------------------------------------------------
 
 
+def _poses_in_removed_het_sites(
+    poses: "Sequence[tuple[str, int, Path]]",
+    removed: "Sequence[tuple[str, str, int, float, float, float]]",
+    *,
+    radius: float = 2.5,
+) -> "list[tuple[str, int, str, str, int, float]]":
+    """Poses that settled into the space a removed heteroatom filled.
+
+    Stripping every heteroatom is the usual convention, but it is not
+    free: removing a catalytic zinc leaves a hole the size of the ion,
+    and a ligand that drops into it is rewarded for occupying volume the
+    real protein does not offer. The score looks like a pocket because,
+    to the scoring function, it is one.
+
+    That cannot be prevented without keeping the heteroatom, so the run
+    reports it instead. Returns one entry per overlap: (ligand, pose,
+    resname, chain, resseq, distance).
+
+    The radius is deliberately tight. At 2.5 A a ligand atom is sitting
+    where the heteroatom's own atom was, not merely near it -- the
+    second would flag every pose in a site that happened to hold a
+    buffer molecule, which would make the warning worthless.
+    """
+    if not removed:
+        return []
+
+    found: list[tuple[str, int, str, str, int, float]] = []
+    for ligand_name, pose_number, pose_path in poses:
+        try:
+            coords = _pose_coordinates(Path(pose_path))
+        except OSError:
+            continue
+        if not coords:
+            continue
+        for resname, chain, resseq, hx, hy, hz in removed:
+            closest = min(
+                ((x - hx) ** 2 + (y - hy) ** 2 + (z - hz) ** 2) ** 0.5
+                for x, y, z in coords
+            )
+            if closest <= radius:
+                found.append(
+                    (ligand_name, pose_number, resname, chain, resseq, closest)
+                )
+    return found
+
+
+def _pose_coordinates(path: Path) -> "list[tuple[float, float, float]]":
+    """Heavy-atom coordinates from a pose PDBQT."""
+    coords: list[tuple[float, float, float]] = []
+    for line in path.read_text(errors="replace").splitlines():
+        if not line.startswith(("ATOM", "HETATM")):
+            continue
+        element = line[76:78].strip().upper()
+        if element in {"H", "HD"}:
+            continue
+        try:
+            coords.append(
+                (float(line[30:38]), float(line[38:46]), float(line[46:54]))
+            )
+        except ValueError:
+            continue
+    return coords
+
+
 def _metals_near_box(
     structure: Structure, box: GridBox, model: int
 ) -> list[str]:
@@ -236,11 +425,35 @@ def _metals_near_box(
     return sorted(set(found))
 
 
+def _declared_tag_residues(
+    variant_results: "Sequence[object]",
+) -> list[tuple[str, int, str]]:
+    """Tag and linker residues the sequence check already identified.
+
+    The variant check aligns each chain against its UniProt entry and
+    separates real differences from declared tags, cloning artifacts and
+    linkers. Those are exactly the residues receptor preparation should
+    drop, so this reads them back rather than guessing from residue
+    names -- a run of histidines is not necessarily a tag, and a tag is
+    not necessarily histidines.
+    """
+    found: list[tuple[str, int, str]] = []
+    for result in variant_results or ():
+        for adv in getattr(result, "construct_additions", ()) or ():
+            chain = getattr(adv, "chain", "")
+            resseq = getattr(adv, "resseq", None)
+            if not chain or resseq is None:
+                continue
+            found.append((chain, int(resseq), (getattr(adv, "icode", "") or "").strip()))
+    return found
+
+
 def prepare_receptor(
     config: Config,
     *,
     structure: Optional[Structure] = None,
     box: Optional[GridBox] = None,
+    tag_residues: Optional[Iterable[tuple[str, int, str]]] = None,
 ) -> ReceptorResult:
     """Clean, repair, protonate and convert the receptor."""
     outdir = Path(config.outdir)
@@ -257,20 +470,47 @@ def prepare_receptor(
         ph=config.ph,
     )
 
-    # Catalytic metals near the site are retained unless the user said
-    # otherwise -- the reverse of the usual "strip all heteroatoms" default.
+    # Every heteroatom leaves the receptor: waters, buffer components,
+    # cofactors and metals alike. That is the general convention in
+    # docking, and it is what --keep-het exists to override for a case
+    # where a cofactor is part of the site being studied.
+    #
+    # It is not a free choice. Removing a catalytic metal leaves a hole
+    # the size of the ion, and a ligand that settles into it scores as
+    # though it had found a pocket. Rather than quietly keep the metal,
+    # the run says what it removed, and checks afterwards whether any
+    # pose ended up in the space a removed heteroatom used to fill --
+    # see _poses_in_removed_het_sites.
     keep_het = [name.upper() for name in (config.keep_het or [])]
     metals = _metals_near_box(structure, box, model)
-    for metal in metals:
-        if metal not in keep_het:
-            keep_het.append(metal)
+    if config.keep_metals:
+        for metal in metals:
+            if metal not in keep_het:
+                keep_het.append(metal)
+                log_decision(
+                    log,
+                    f"retaining {metal} in the receptor",
+                    f"{metal} is a catalytic metal within "
+                    f"{defaults.METAL_SITE_RADIUS:.0f} A of the grid box, "
+                    "and keep_metals is on.",
+                )
+    elif metals:
+        kept_anyway = [m for m in metals if m in keep_het]
+        stripped = [m for m in metals if m not in keep_het]
+        if stripped:
             log_decision(
                 log,
-                f"retaining {metal} in the receptor",
-                f"{metal} is a catalytic metal lying within "
-                f"{defaults.METAL_SITE_RADIUS:.0f} A of the grid box. "
-                "Stripping it would leave a hole that ligands occupy with "
-                "plausible-looking scores.",
+                f"removing {', '.join(stripped)} with the other heteroatoms",
+                "all heteroatoms are stripped before docking, which is the "
+                "usual convention. Any pose that settles into the space a "
+                "removed metal occupied is reported as such, because that "
+                "score reflects a hole in the model rather than a pocket. "
+                "Use --keep-het to retain one.",
+            )
+        if kept_anyway:
+            log.info(
+                "retaining %s: named explicitly with --keep-het",
+                ", ".join(kept_anyway),
             )
 
     if metals:
@@ -287,7 +527,51 @@ def prepare_receptor(
             "no metal-coordination term"
         )
 
-    chains = _choose_chains(structure, config, model)
+    chains = _choose_chains(structure, config, model, reconciliation)
+
+    # -- purification tags and cloning linkers -------------------------------
+    # Removing these is routine in receptor preparation for docking. The
+    # tag is not part of the protein the result is about; it is flexible
+    # and surface-exposed, so it offers grooves that score well and mean
+    # nothing, and a pose sitting on a His-tag is a known false positive.
+    # Only runs reaching a chain terminus are taken, so a chain is never
+    # cut in two -- see receptor.terminal_tag_residues.
+    drop_residues: set[tuple[str, int, str]] = set()
+    if config.strip_tags and tag_residues:
+        drop_residues = receptor.terminal_tag_residues(
+            structure.atoms, tag_residues, model=model
+        )
+        declared = {(c, int(n), (i or "").strip()) for c, n, i in tag_residues}
+        # Only residues the structure actually has can be "kept": a tag
+        # that was never resolved is absent already.
+        present = receptor.observed_residues(structure.atoms, model=model)
+        interior = (declared & present) - drop_residues
+        if drop_residues:
+            log_decision(
+                log,
+                f"removing {len(drop_residues)} declared tag/linker "
+                "residue(s) from the receptor",
+                "they are construct artifacts, absent from the protein "
+                "being studied, and their flexible exposed side chains "
+                "score well for no biological reason",
+            )
+        if interior:
+            # Worth saying out loud: something annotated as an addition
+            # sits inside a chain, and removing it would do more harm
+            # than leaving it.
+            log.warning(
+                "%d declared tag/linker residue(s) are not at a chain "
+                "terminus and were kept, because removing them would "
+                "break the backbone: %s",
+                len(interior),
+                ", ".join(f"{c}:{n}{i}" for c, n, i in sorted(interior)),
+            )
+    elif tag_residues and not config.strip_tags:
+        log.warning(
+            "%d declared tag/linker residue(s) kept because strip_tags is "
+            "off; a pose that rests on them is an artifact of the construct",
+            len({(c, int(n), i) for c, n, i in tag_residues}),
+        )
 
     # -- clean ---------------------------------------------------------------
     atoms = receptor.clean_structure(
@@ -297,6 +581,7 @@ def prepare_receptor(
         keep_het=keep_het,
         keep_waters=config.keep_waters,
         altloc=config.altloc,
+        drop_residues=drop_residues,
         record=record,
     )
     cleaned_pdb = write_pdb(atoms, workdir / "receptor_clean.pdb")
@@ -345,21 +630,51 @@ def prepare_receptor(
         "pdbqt": str(pdbqt_path),
     }
 
-    # -- extract the native ligand for the redocking control -----------------
+    # -- keep the co-crystal ligand's coordinates ----------------------------
+    # The ligand itself is stripped from the receptor along with every
+    # other heteroatom, which is what docking wants: the site must be
+    # empty for a pose to enter it. Its coordinates are still the best
+    # evidence in the file of where the site is and what a real binder
+    # looks like there, so they are written out rather than discarded.
+    # Saved for every run, not just the ones whose box came from the
+    # ligand, because the comparison is worth having either way.
     native_pdb: Optional[Path] = None
     native_resname = ""
     if box.source == "ligand":
         native_resname = box.detail.split(":")[0].split()[0]
-        native_atoms = [
-            atom
-            for residue in structure.het_residues(model)
-            if residue.resname.upper() == native_resname.upper()
-            for atom in residue.heavy_atoms()
-        ]
-        if native_atoms:
+
+    ligand_dir = workdir / "cocrystal_ligands"
+    saved_ligands: list[str] = []
+    for residue in structure.het_residues(model):
+        resname = residue.resname.upper()
+        if resname in defaults.BUFFER_HET or resname in defaults.BUFFER_IONS:
+            continue
+        if resname in defaults.CATALYTIC_METALS:
+            continue
+        heavy = list(residue.heavy_atoms())
+        # A ligand worth recording has a skeleton; a single stray atom is
+        # an ion or a modelling artifact, not a binder.
+        if len(heavy) < 6:
+            continue
+        ligand_dir.mkdir(parents=True, exist_ok=True)
+        written = write_pdb(
+            heavy,
+            ligand_dir / f"{resname}_{residue.chain}{residue.resseq}.pdb",
+        )
+        saved_ligands.append(written.name)
+        if native_resname and resname == native_resname.upper() and native_pdb is None:
             native_pdb = write_pdb(
-                native_atoms, workdir / f"native_{native_resname}.pdb"
+                heavy, workdir / f"native_{native_resname}.pdb"
             )
+
+    if saved_ligands:
+        record.cocrystal_ligands = sorted(saved_ligands)
+        log.info(
+            "kept the coordinates of %d co-crystal ligand(s) in %s; they "
+            "are not part of the receptor",
+            len(saved_ligands),
+            ligand_dir.name,
+        )
 
     return ReceptorResult(
         structure=structure,
@@ -738,7 +1053,12 @@ def run_screen(config: Config) -> Outcome:
     # mixes a well-folded domain with disordered tails.
     _check_predicted_confidence(config, structure, box, validation)
 
-    receptor_result = prepare_receptor(config, structure=structure, box=box)
+    receptor_result = prepare_receptor(
+        config,
+        structure=structure,
+        box=box,
+        tag_residues=_declared_tag_residues(variant_results),
+    )
     validate.check_pdbqt(
         validation, receptor_result.pdbqt_path, kind="receptor"
     )
@@ -804,11 +1124,16 @@ def run_screen(config: Config) -> Outcome:
 
     validate.check_box(validation, box, library_min_edge=required_edge)
 
+    # -- how hard to search --------------------------------------------------
+    # Settled only now, because it depends on the box, and the box is not
+    # final until the library has been measured against it above.
+    exhaustiveness = _resolve_exhaustiveness(config, box)
+
     # -- dock ----------------------------------------------------------------
     box.write_vina_config(
         outdir / "vina.conf",
         receptor=receptor_result.pdbqt_path,
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=exhaustiveness,
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,
@@ -819,7 +1144,7 @@ def run_screen(config: Config) -> Outcome:
         [(ligand.name, ligand.pdbqt_path) for ligand in batch.prepared],
         box,
         outdir / "docked",
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=exhaustiveness,
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,
@@ -837,6 +1162,7 @@ def run_screen(config: Config) -> Outcome:
     # -- top poses, interactions --------------------------------------------
     top_rows = [r for r in rows if r.best_affinity is not None][: config.top_n]
     pose_files: list[tuple[str, Path]] = []
+    series_files: list[tuple[str, int, Path]] = []
     pose_dir = outdir / "poses"
 
     for row in top_rows:
@@ -846,12 +1172,82 @@ def run_screen(config: Config) -> Outcome:
         )
         if result is None or result.out_pdbqt is None:
             continue
-        poses = split_poses(result.out_pdbqt, pose_dir, max_poses=1)
+        # Every pose the run produced, not just the best one. The 2D
+        # diagram offers a pose picker, and a pose with no analysis
+        # behind it is an option the user cannot choose -- which reads
+        # as a broken control rather than as a deliberate limit.
+        wanted = config.interaction_poses or None
+        poses = split_poses(result.out_pdbqt, pose_dir, max_poses=wanted)
         if poses:
             pose_files.append((row.name, poses[0]))
             validate.check_pose_in_box(
                 validation, poses[0], box, name=row.name
             )
+            for index, pose_path in enumerate(poses, start=1):
+                series_files.append((row.name, index, pose_path))
+
+    # -- did any pose fall into a hole we made? -----------------------------
+    # Stripping every heteroatom is the convention, and this is the price
+    # of it. Reported per pose, with the distance, so the reader can
+    # judge rather than take the score at face value.
+    het_overlaps = _poses_in_removed_het_sites(
+        series_files, receptor_result.record.removed_het_sites
+    )
+    if het_overlaps:
+        affected = sorted({(lig, res) for lig, _p, res, _c, _n, _d in het_overlaps})
+        for ligand_name, resname in affected:
+            # One entry per removed atom, so a pose that straddles a
+            # four-atom site appears four times. The reader wants the
+            # pose numbers, each once.
+            poses_hit = sorted({
+                pose for lig, pose, res, _c, _n, _d in het_overlaps
+                if lig == ligand_name and res == resname
+            })
+            closest = min(
+                d for lig, _p, res, _c, _n, d in het_overlaps
+                if lig == ligand_name and res == resname
+            )
+            listed = ", ".join(str(p) for p in poses_hit)
+
+            # Whether this is a problem depends entirely on what was
+            # removed. A buffer component or cryoprotectant is a
+            # crystallisation artifact: it is not in the cell, so the
+            # space it occupied is genuinely available and a pose there
+            # is a real result -- often a useful one, since those
+            # molecules tend to settle in real pockets. A metal or
+            # cofactor is the opposite: it is present in the biological
+            # state, so the space is empty only in our model.
+            biological = (
+                resname in defaults.CATALYTIC_METALS
+                or resname in defaults.KNOWN_COFACTORS
+            )
+            if biological:
+                validation.add(
+                    f"pose-in-removed-het-{ligand_name}",
+                    validate.WARN,
+                    f"{ligand_name} pose(s) {listed} occupy the space of "
+                    f"{resname}, removed during receptor preparation "
+                    f"(closest approach {closest:.2f} A)",
+                    remedy=(
+                        f"{resname} is part of the biological state of this "
+                        "protein, so that volume is empty only because "
+                        "preparation stripped it. Part of this score "
+                        "rewards a hole in the model rather than a pocket "
+                        f"in the protein. Re-run with --keep-het {resname} "
+                        "to dock against the site as it actually stands."
+                    ),
+                )
+            else:
+                validation.add(
+                    f"pose-in-removed-het-{ligand_name}",
+                    validate.PASS,
+                    f"{ligand_name} pose(s) {listed} occupy the space of "
+                    f"{resname}, a crystallisation additive removed during "
+                    f"preparation (closest approach {closest:.2f} A). The "
+                    "pocket is genuinely available -- such additives often "
+                    "mark real binding sites -- but the pose was scored "
+                    "against an empty site, as intended",
+                )
 
     matrix: dict[str, dict[str, set[str]]] = {}
     if pose_files:
@@ -865,6 +1261,38 @@ def run_screen(config: Config) -> Outcome:
             )
         except deps.MissingDependency as exc:
             log.warning("interaction analysis unavailable: %s", exc)
+
+        # Per-pose contacts, so the diagram can answer "what does this
+        # pose touch" rather than reusing the best pose's answer.
+        extra = [row for row in series_files if row[1] != 1]
+        if extra and matrix:
+            try:
+                series = interactions.analyse_pose_series(
+                    analysis_receptor,
+                    extra,
+                    outdir / "interactions",
+                    backend=config.interaction_backend,
+                )
+            except deps.MissingDependency:
+                series = []
+            # The best pose is already analysed; reuse rather than redo.
+            for name, _index, pose_path in series_files:
+                if _index == 1 and name in matrix:
+                    series.append(
+                        (name, 1, interactions.InteractionSet(
+                            ligand_name=name,
+                            backend=config.interaction_backend,
+                            by_residue={
+                                label: set(types)
+                                for label, types in matrix[name].items()
+                            },
+                        ))
+                    )
+            if series:
+                interactions.write_pose_interactions(
+                    sorted(series, key=lambda r: (r[0], r[1])),
+                    outdir / "pose_interactions.csv",
+                )
 
     # -- redocking control --------------------------------------------------
     if config.redock_native and receptor_result.native_ligand_pdb:
@@ -1140,7 +1568,8 @@ def _redock_native(
         workdir,
         ligand_name="native",
         exhaustiveness=max(
-            config.exhaustiveness, defaults.EXHAUSTIVENESS_CAREFUL
+            _resolve_exhaustiveness(config, box, announce=False),
+            defaults.EXHAUSTIVENESS_CAREFUL,
         ),
         num_modes=config.num_modes,
         energy_range=config.energy_range,
@@ -1260,7 +1689,7 @@ def run_dock_only(config: Config) -> Outcome:
         [(path.stem, path) for path in ligand_files],
         box,
         outdir / "docked",
-        exhaustiveness=config.exhaustiveness,
+        exhaustiveness=_resolve_exhaustiveness(config, box),
         num_modes=config.num_modes,
         energy_range=config.energy_range,
         seed=config.seed,

@@ -90,6 +90,28 @@ def _add_receptor_options(parser: argparse.ArgumentParser) -> None:
         help="retain crystallographic waters",
     )
     group.add_argument(
+        "--keep-all-chains", dest="chain_selection", action="store_const",
+        const="all", default=None,
+        help="retain every chain. By default, when several chains are "
+        "copies of the same sequence, only the best-resolved copy is "
+        "kept; distinct chains are always kept. Use this when the site "
+        "lies at an interface between copies.",
+    )
+    group.add_argument(
+        "--keep-metals", dest="keep_metals", action="store_true", default=None,
+        help="retain catalytic metals near the site. By default every "
+        "heteroatom is removed, as is usual before docking; a pose that "
+        "then settles into the space a metal occupied is reported, "
+        "because that score reflects a hole in the model.",
+    )
+    group.add_argument(
+        "--keep-tags", dest="strip_tags", action="store_false", default=None,
+        help="retain purification tags and cloning linkers. They are "
+        "removed by default: a tag is not part of the protein being "
+        "studied, and a pose resting on one is an artifact of the "
+        "construct, not a finding.",
+    )
+    group.add_argument(
         "--chains", help="comma-separated chains to keep, e.g. A,B"
     )
     group.add_argument(
@@ -287,6 +309,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="machine-readable output"
     )
 
+    # build-app
+    build_app = subparsers.add_parser(
+        "build-app",
+        help="build the browser app from frontend/",
+        description="Compile the React sources in frontend/ into the "
+        "bundle the app serves. Finds Node wherever it is installed, "
+        "including inside this Python environment, which is where a "
+        "conda-installed Node lives and why a plain `npm run build` can "
+        "report that there is no Node on a machine that has one.",
+    )
+    build_app.add_argument(
+        "--check", action="store_true",
+        help="report whether the built app is current and exit non-zero "
+        "if it is not, without building",
+    )
+    build_app.add_argument(
+        "--install", action="store_true", default=None,
+        help="run npm install first, even if node_modules exists",
+    )
+
     # app
     gui = subparsers.add_parser(
         "app",
@@ -460,6 +502,47 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # known
+    modeller_key_parser = subparsers.add_parser(
+        "modeller-key",
+        help="put your MODELLER licence key where MODELLER will find it",
+        description=(
+            "Install your MODELLER licence key on this machine.\n\n"
+            "MODELLER reads its key from a 'license =' line in the "
+            "config.py of its own installation, so every new conda "
+            "environment, and every new computer, starts with the XXXX "
+            "placeholder and refuses to run until someone edits that "
+            "file. This command does that edit.\n\n"
+            "The key is a personal credential: a MODELLER academic "
+            "licence is issued to one person and may not be passed on, "
+            "so it is never stored in this repository. It is read from "
+            "the KEY_MODELLER environment variable or from a file in "
+            "your own config directory, and this command never prints "
+            "it.\n\n"
+            "With no options it reports which MODELLER installations "
+            "already have a key."
+        ),
+    )
+    modeller_key_parser.add_argument(
+        "--key",
+        default=None,
+        help=(
+            "the key itself; prefer KEY_MODELLER in the environment, "
+            "since an argument is recorded in your shell history"
+        ),
+    )
+    modeller_key_parser.add_argument(
+        "--save", action="store_true",
+        help="remember the key on this machine, for later runs",
+    )
+    modeller_key_parser.add_argument(
+        "--apply", action="store_true",
+        help="write the key into every MODELLER installation that needs one",
+    )
+    modeller_key_parser.add_argument(
+        "--force", action="store_true",
+        help="also overwrite installations that already carry a key",
+    )
+
     known_parser = subparsers.add_parser(
         "known",
         help="list compounds observed bound to a target elsewhere in the PDB",
@@ -806,10 +889,38 @@ def _wrap_note(text: str, width: int = 72, indent: str = "  ") -> str:
     )
 
 
+def cmd_build_app(args: argparse.Namespace) -> int:
+    """Build the browser app, or report whether it needs building."""
+    from . import webbuild
+
+    status = webbuild.bundle_status()
+
+    if args.check:
+        print(f"{status.state}: {status.detail}")
+        if status.newest_source is not None:
+            print(f"  newest source: {status.newest_source}")
+        return 0 if status.ok else 1
+
+    if status.state == webbuild.NO_SOURCE:
+        print(status.detail)
+        return 0
+
+    node = webbuild.find_node()
+    print(f"node: {node or 'not found'} ({webbuild.node_version() or '?'})")
+    try:
+        out = webbuild.build(install=args.install)
+    except webbuild.BuildError as exc:
+        print(f"\nbuild failed: {exc}")
+        return 1
+    print(f"built into {out}")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
-    from . import hostinfo, interpreters
+    from . import hostinfo, interpreters, webbuild
 
     host = hostinfo.detect()
+    _bundle = webbuild.bundle_status()
 
     rows = deps.report()
 
@@ -840,6 +951,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 }
                 for i in interpreters.discover_interpreters()
             ],
+            "browser_app": {
+                "state": _bundle.state,
+                "detail": _bundle.detail,
+                "node": str(webbuild.find_node() or ""),
+                "node_version": webbuild.node_version() or "",
+                "newest_source": str(_bundle.newest_source or ""),
+            },
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -855,6 +973,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print()
         print(_wrap_note(advisory))
     print()
+
+    # A stale bundle is not a missing dependency, so it does not belong
+    # in the lists below, but it is the thing most likely to make a UI
+    # change look as though it did nothing.
+    if _bundle.should_report:
+        print(_wrap_note(f"Browser app: {_bundle.detail}"))
+        if _bundle.newest_source is not None:
+            print(f"  newest source: {_bundle.newest_source}")
+        node = webbuild.find_node()
+        print(
+            f"  node: {node} ({webbuild.node_version() or '?'})"
+            if node else
+            "  node: not found. conda install -c conda-forge nodejs"
+        )
+        print()
 
     available = [(d, det) for d, ok, det in rows if ok]
     missing = [(d, det) for d, ok, det in rows if not ok]
@@ -990,6 +1123,70 @@ def cmd_update(args: argparse.Namespace) -> int:
     if state.updatable:
         print()
         print("Install it with: vinakit update --apply")
+    return 0
+
+
+def cmd_modeller_key(args: argparse.Namespace) -> int:
+    """Install the MODELLER licence key, or report where one is already.
+
+    Prints no key, ever. A credential echoed to a terminal is in that
+    terminal's scrollback and in anything recording it.
+    """
+    from . import modeller_key as mk
+
+    configs = mk.find_config_files()
+    if not configs:
+        print("No MODELLER installation found on this machine.")
+        print("Install MODELLER first: https://salilab.org/modeller/")
+        return 1
+
+    key, source = mk.resolve_key(args.key)
+
+    if not (args.save or args.apply):
+        print(f"Key available from: {source}")
+        print(f"Saved key file:     {mk.key_path()}")
+        print("")
+        print("MODELLER installations:")
+        for path in configs:
+            print(f"  [{mk.config_state(path)}] {path}")
+        if key is None:
+            print("")
+            print(
+                f"To install a key:  {mk.ENV_VAR}=... "
+                "vinakit modeller-key --save --apply"
+            )
+        return 0
+
+    if key is None:
+        print(f"No key given. Set {mk.ENV_VAR} in the environment, or pass --key.")
+        return 1
+
+    if args.save:
+        saved = mk.save_key(key)
+        print(f"Key saved to {saved}")
+
+    if args.apply:
+        changed = 0
+        for path in configs:
+            state = mk.config_state(path)
+            if state == "keyed" and not args.force:
+                print(f"  already keyed, left alone: {path}")
+                continue
+            if state in {"unreadable", "unknown"}:
+                print(f"  cannot write a key into: {path} ({state})")
+                continue
+            try:
+                if mk.write_key(path, key):
+                    changed += 1
+                    print(f"  key written: {path}")
+                else:
+                    print(f"  unchanged: {path}")
+            except (OSError, ValueError) as error:
+                # Usually a system-wide install needing root. Say which
+                # one and carry on with the rest rather than stopping.
+                print(f"  could not write {path}: {error}")
+        print(f"{changed} installation(s) updated.")
+
     return 0
 
 
@@ -1715,11 +1912,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "doctor":
         setup_logging(verbose=False, quiet=True)
         return cmd_doctor(args)
+    if args.command == "build-app":
+        setup_logging(verbose=False, quiet=False)
+        return cmd_build_app(args)
     if args.command == "update":
         return cmd_update(args)
 
     if args.command == "shortcut":
         return cmd_shortcut(args)
+    if args.command == "modeller-key":
+        return cmd_modeller_key(args)
+
 
     if args.command == "init-config":
         return cmd_init_config(args)

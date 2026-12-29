@@ -47,6 +47,22 @@ class Config:
     # -- receptor preparation ----------------------------------------------
     ph: float = defaults.DEFAULT_PH
     keep_het: list[str] = field(default_factory=list)
+    #: Strip purification tags and cloning linkers from the receptor.
+    #: On by default: standard practice when preparing a structure for
+    #: docking, because a tag is absent from the protein the result is
+    #: meant to describe and its flexible, exposed residues score well
+    #: for no biological reason.
+    strip_tags: bool = True
+    #: Retain catalytic metals near the site. Off: the general
+    #: convention in docking is that every heteroatom leaves the
+    #: receptor. Name one with keep_het to put it back.
+    keep_metals: bool = False
+    #: How chains are picked when none is named. "completeness" keeps
+    #: the best-resolved copy of each distinct sequence, so a homodimer
+    #: collapses to one chain and a genuine complex survives. "all"
+    #: keeps every chain -- the right choice when the site lies at an
+    #: interface between copies.
+    chain_selection: str = "completeness"
     keep_waters: bool = False
     chains: Optional[list[str]] = None
     #: Which altloc to keep when a residue has several. "A" is the
@@ -86,7 +102,13 @@ class Config:
     skip_failed_ligands: bool = True
 
     # -- docking ------------------------------------------------------------
-    exhaustiveness: int = defaults.EXHAUSTIVENESS_SCREEN
+    #: 0 scales exhaustiveness to the search volume, which is the
+    #: default. Vina's own default of 8 is tuned for a tight redocking
+    #: box; held fixed while the box grows it samples the volume
+    #: progressively more thinly, which shows up as scores that move
+    #: between seeds rather than as an error. Any positive value is
+    #: used as given.
+    exhaustiveness: int = 0
     num_modes: int = defaults.NUM_MODES
     energy_range: float = defaults.ENERGY_RANGE
     seed: int = defaults.DEFAULT_SEED
@@ -117,6 +139,10 @@ class Config:
 
     # -- reporting ----------------------------------------------------------
     top_n: int = defaults.DEFAULT_TOP_N
+    #: How many poses per ligand get interaction analysis. The frequency
+    #: matrix always describes the best pose; this is what the 2D diagram
+    #: can draw. 0 means every pose the run produced.
+    interaction_poses: int = 0
     interaction_backend: str = "auto"  # auto|prolif|plip|both
     export_sdf: bool = True
     excel: bool = True
@@ -159,8 +185,8 @@ class Config:
                     "several boxes instead."
                 )
 
-        if self.exhaustiveness < 1:
-            problems.append("exhaustiveness must be >= 1")
+        if self.exhaustiveness < 0:
+            problems.append("exhaustiveness must be >= 0 (0 = scale to box)")
         if self.num_modes < 1:
             problems.append("num_modes must be >= 1")
         if self.energy_range <= 0:
@@ -179,6 +205,7 @@ class Config:
             ("protonation_backend", {"auto", "pdbfixer", "obabel", "reduce"}),
             ("pdbqt_backend", {"auto", "meeko", "prepare_receptor4", "obabel"}),
             ("model_gaps", {"auto", "always", "never"}),
+            ("chain_selection", {"completeness", "all"}),
             ("modeller_refine", {"fast", "slow", "very_slow"}),
             ("vina_backend", {"auto", "python", "binary"}),
             ("scoring", {"vina", "vinardo", "ad4"}),
@@ -459,7 +486,7 @@ mmff_optimise: true
 skip_failed_ligands: true
 
 # --- docking ----------------------------------------------------------
-exhaustiveness: 16
+exhaustiveness: 0              # 0 = scale to the search volume
 num_modes: 9
 energy_range: 3.0
 seed: 42

@@ -27,6 +27,7 @@ Three things worth knowing about the output
 
 from __future__ import annotations
 
+import csv
 import re
 import tempfile
 from collections import defaultdict
@@ -633,6 +634,86 @@ def analyse_poses(
             _log_cross_check(per_pose[0], per_pose[1])
 
     return matrix, results
+
+
+def analyse_pose_series(
+    receptor_pdb: Path,
+    poses: "Sequence[tuple[str, int, Path]]",
+    outdir: Path,
+    *,
+    backend: str = "auto",
+) -> "list[tuple[str, int, InteractionSet]]":
+    """Analyse several poses of the same ligands, keeping them apart.
+
+    `analyse_poses` collapses everything it is given into one row per
+    ligand, which is what the frequency matrix wants: that matrix asks
+    which residues a compound engages, and the answer is about the
+    compound. The 2D diagram asks a different question -- what *this*
+    pose touches -- and answering it from the matrix would draw the
+    top pose's contacts under every pose's label, which is worse than
+    drawing nothing, because it looks like an answer.
+
+    `poses` is a sequence of (ligand_name, pose_number, pose_pdbqt).
+    """
+    chosen = choose_backend(backend)
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+
+    found: list[tuple[str, int, InteractionSet]] = []
+    for ligand_name, pose_number, pose_path in poses:
+        try:
+            if chosen == "plip":
+                complex_pdb = build_complex_pdb(
+                    receptor_pdb,
+                    pose_path,
+                    outdir / f"{Path(pose_path).stem}_complex.pdb",
+                )
+                analysis = analyse_plip(complex_pdb, ligand_name)
+            else:
+                sdf = pose_to_sdf(
+                    pose_path, outdir / f"{Path(pose_path).stem}.sdf"
+                )
+                if sdf is None:
+                    log.warning(
+                        "could not convert %s to SDF; skipping",
+                        Path(pose_path).name,
+                    )
+                    continue
+                analysis = analyse_prolif(receptor_pdb, sdf, ligand_name)
+        except Exception as exc:
+            # One bad pose must not cost the run the other eight.
+            log.warning(
+                "interaction analysis failed for %s pose %d: %s",
+                ligand_name, pose_number, exc,
+            )
+            continue
+        found.append((ligand_name, pose_number, analysis))
+    return found
+
+
+def write_pose_interactions(
+    rows: "Sequence[tuple[str, int, InteractionSet]]", path: Path
+) -> Path:
+    """Write per-pose contacts as ligand, pose, residue, types.
+
+    Long rather than wide: a pose engages a handful of residues out of
+    hundreds, so a pose x residue grid would be mostly empty, and the
+    set of residues differs from pose to pose anyway.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["ligand", "pose", "residue", "types"])
+        for ligand_name, pose_number, analysis in rows:
+            for label in sorted(analysis.by_residue):
+                writer.writerow([
+                    ligand_name,
+                    pose_number,
+                    label,
+                    ",".join(sorted(analysis.by_residue[label])),
+                ])
+    return path
 
 
 def _log_cross_check(first: InteractionSet, second: InteractionSet) -> None:
