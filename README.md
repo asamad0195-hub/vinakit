@@ -393,6 +393,41 @@ MODELLER, used only for rebuilding short missing loops, needs a free
 academic licence key from <https://salilab.org/modeller/>. **It does not
 need to live in the same environment as RDKit** — see the bridge below.
 
+#### Telling MODELLER its licence key
+
+MODELLER keeps its key in a `license = ...` line inside its own
+installation, so the key is per-install and per-machine: a fresh conda
+environment, or this repository cloned onto a second computer, arrives
+with the placeholder `XXXX` and refuses to run until that file is
+edited. `vinakit` can do the editing:
+
+```bash
+KEY_MODELLER=YOUR_KEY vinakit modeller-key --save --apply
+```
+
+`--save` records the key under your own config directory
+(`~/.config/vinakit/modeller.key`, mode `600`; `%APPDATA%\vinakit\` on
+Windows) so later environments can be set up with just:
+
+```bash
+vinakit modeller-key --apply
+```
+
+`--apply` writes the key into every MODELLER installation that is still
+on the placeholder; add `--force` to overwrite one that already has a
+key. With no options the command reports which installations are keyed
+and never prints the key itself.
+
+**The key is never stored in this repository.** A MODELLER academic
+licence is issued to one person and may not be passed on, so committing
+it would both publish a credential and breach the licence. Only the
+mechanism above is in version control; the key travels in your
+environment or in that config file.
+
+An installed-but-unlicensed MODELLER imports fine and only fails when it
+builds an `Environ()`, which is why `vinakit doctor` distinguishes the
+two cases rather than reporting both as missing.
+
 ### Check what you have
 
 ```bash

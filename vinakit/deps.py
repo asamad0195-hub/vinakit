@@ -192,6 +192,21 @@ def _probe_modeller_bridge() -> tuple[bool, str]:
 
     found = find_modeller_interpreter()
     if found is None:
+        # An unlicensed MODELLER imports perfectly well and only fails
+        # when an Environ is built, so "not found" is the wrong story to
+        # tell someone who has installed it and not yet pasted a key.
+        # Say which it is, since the fix is completely different.
+        try:
+            from .modeller_key import config_state, find_config_files
+
+            waiting = [p for p in find_config_files() if config_state(p) == "placeholder"]
+        except Exception:
+            waiting = []
+        if waiting:
+            return False, (
+                f"installed but has no licence key ({len(waiting)} installation(s) "
+                "still on the XXXX placeholder) -- run `vinakit modeller-key`"
+            )
         return False, "no interpreter with a working modeller found"
     return True, f"{found.modeller} via {found.executable} (Python {found.version})"
 
