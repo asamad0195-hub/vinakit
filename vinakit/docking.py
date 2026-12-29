@@ -119,7 +119,27 @@ def choose_backend(preference: str = "auto") -> str:
     raise DockingError(_no_vina_message())
 
 
-def _no_vina_message() -> str:
+def _system_locations_line() -> str:
+    """The usual install locations, naming only the ones that are there.
+
+    _system_binary_dirs returns the same POSIX list on every platform, so
+    on Linux it includes /opt/homebrew/bin and /opt/local/bin -- Homebrew
+    and MacPorts. Searching them costs nothing and finds nothing, but
+    printing them to a Linux user as "the usual install locations" is a
+    false statement about their system, and sends them looking in a
+    directory their machine has no reason to have. Only directories that
+    exist are named; when none do, the line says so rather than listing
+    paths that are not there.
+    """
+    present = [d for d in deps._system_binary_dirs() if d.is_dir()]
+    if not present:
+        return "the usual install locations (none of them exist on this machine)"
+    return "the usual install locations (%s)" % ", ".join(
+        str(d) for d in present[:4]
+    )
+
+
+def _no_vina_message(*, os_name: str = "", platform: str = "") -> str:
     """Why Vina was not found, where it was looked for, and what to do.
 
     The old wording told everybody to run ``brew install``, which is not a
@@ -128,17 +148,35 @@ def _no_vina_message() -> str:
     case where a binary is already on the machine somewhere this does not
     look. Somebody holding a working Vina was told to install another one.
     """
-    looked = ["PATH"]
+    # Kept in step with deps.find_vina, which checks more than PATH: a
+    # message that says it looked only there, when it also searched this
+    # environment and the usual install locations, sends somebody to
+    # check the one place that was least likely to be the problem.
+    # Taken as arguments so a test can ask for another platform's advice
+    # without patching os.name, which breaks any Path() built afterwards:
+    # a WindowsPath cannot be instantiated on Linux, so patching the name
+    # made the function raise instead of answering.
+    os_name = os_name or os.name
+    platform = platform or sys.platform
+
+    looked = [
+        # os.path.dirname rather than Path, so this holds for a caller
+        # asking about a platform other than the one it runs on.
+        "this environment (%s)" % os.path.dirname(sys.executable),
+        "PATH",
+        _system_locations_line(),
+    ]
     if getattr(sys, "frozen", False):
         looked.insert(0, "the folder holding this application")
 
     lines = [
         "AutoDock Vina is not available.",
-        f"  Looked in: {', '.join(looked)}.",
+        "  Looked in:",
+        *[f"    - {place}" for place in looked],
         "",
         "  If Vina is already on this machine, point at it directly:",
     ]
-    if os.name == "nt":
+    if os_name == "nt":
         lines += [
             '    set VINAKIT_VINA=C:\\path\\to\\vina.exe',
             "    (or setx to keep it for future sessions)",
@@ -151,7 +189,7 @@ def _no_vina_message() -> str:
     else:
         manager = (
             "brew install autodock-vina"
-            if sys.platform == "darwin"
+            if platform == "darwin"
             else "conda install -c conda-forge vina"
         )
         lines += [

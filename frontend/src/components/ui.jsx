@@ -70,7 +70,17 @@ export function Panel({
   // with data-open="true" -- open, with its content rendered, measured at
   // zero height and off-screen. It read as a button that does nothing.
   const fills = /\bflex-1\b/.test(className || '')
-  const bodyLayout = fills ? 'min-h-0 flex-1 overflow-auto p-4' : 'p-4'
+
+  // A third case the two above do not cover: a panel sized by its content
+  // but with a ceiling, which the ranked table uses -- it should show a
+  // two-row table whole rather than through a slot, and a 500-compound
+  // table by scrolling rather than by pushing the page down a screen and
+  // a half. Content-sized panels have no scroller, so once such a panel
+  // reaches its cap the overflow has nowhere to go: it was hiding 34px of
+  // the table with no way to reach it. A ceiling implies a scroller.
+  const capped = /\bmax-h-/.test(className || '')
+  const bodyLayout =
+    fills || capped ? 'min-h-0 flex-1 overflow-auto p-4' : 'p-4'
 
   const heading = (
     <div className="flex min-w-0 items-center gap-2">
