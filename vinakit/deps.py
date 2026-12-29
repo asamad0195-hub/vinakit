@@ -181,7 +181,12 @@ def find_vina() -> Optional[str]:
         # through to a different Vina than the one that was asked for.
         log.warning("VINAKIT_VINA is set to %s, which is not executable", override)
 
-    names = ("vina.exe", "vina") if os.name == "nt" else ("vina",)
+    # Windows has no execute bit, so os.access(X_OK) only says a file
+    # exists. An extensionless "vina" there would be accepted and then
+    # fail to start, because CreateProcess runs .exe, .bat and .cmd and
+    # nothing else -- so on Windows the extension is required rather
+    # than merely preferred.
+    names = ("vina.exe", "vina.bat", "vina.cmd") if os.name == "nt" else ("vina",)
 
     def _first_executable(roots: "list[Path]") -> Optional[str]:
         for root in roots:
@@ -205,7 +210,12 @@ def find_vina() -> Optional[str]:
     # is a symlink to the base interpreter, and resolving it would point
     # at the base installation instead of the environment that actually
     # holds the binary.
-    found = _first_executable([Path(sys.executable).parent])
+    env_dirs = [Path(sys.executable).parent]
+    if os.name == "nt":
+        # <env>\python.exe, so its directory is the environment root and
+        # the shims are in <env>\Scripts. Both are this environment's.
+        env_dirs.append(env_dirs[0] / "Scripts")
+    found = _first_executable(env_dirs)
     if found:
         return found
 

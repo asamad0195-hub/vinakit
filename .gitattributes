@@ -1,0 +1,22 @@
+# Line endings are normalised to LF in the repository and checked out
+# native, so a Windows clone does not turn every file into a diff.
+* text=auto eol=lf
+
+# Binary and generated files are never touched.
+*.png binary
+*.jpg binary
+*.ico binary
+*.icns binary
+*.pdf binary
+*.zip binary
+*.gz binary
+
+# The built browser bundle is generated. Marking it so keeps it out of
+# diffs and merge conflicts, where it is unreadable and never usefully
+# resolved by hand -- rebuild it with `vinakit build-app` instead.
+vinakit/app/static/assets/** linguist-generated=true -diff
+
+# Windows batch files genuinely need CRLF: cmd.exe mis-parses a label or
+# a multi-line block written with bare LF.
+*.bat text eol=crlf
+*.cmd text eol=crlf

@@ -48,15 +48,27 @@ MISSING = "missing"
 NO_SOURCE = "no-source"
 
 
-def _candidate_dirs() -> list[Path]:
+def _candidate_dirs(*, windows: Optional[bool] = None) -> list[Path]:
     """Where Node lives when it is not on PATH.
 
     The environment's own bin directory comes first: vinakit is running
     from it, so a Node installed alongside this interpreter is the one
     that belongs to this project.
+
+    `windows` is an explicit override so the other platform's branch can
+    be exercised from here. Patching os.name instead would reach
+    pathlib, which then refuses to build a path at all.
     """
-    dirs = [Path(sys.executable).parent]
-    if os.name == "nt":
+    if windows is None:
+        windows = os.name == "nt"
+    here = Path(sys.executable).parent
+    dirs = [here]
+    if windows:
+        # On Windows the interpreter sits at <env>\python.exe, so its
+        # own directory is the environment root, and the shims live in
+        # <env>\Scripts. A conda-installed node.exe lands in the root
+        # and npm.cmd in Scripts, so both have to be searched.
+        dirs.append(here / "Scripts")
         for variable in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
             base = os.environ.get(variable, "").strip()
             if base:
@@ -81,9 +93,40 @@ def _candidate_dirs() -> list[Path]:
     return dirs
 
 
+def executable_names(
+    name: str, *, windows: Optional[bool] = None
+) -> "list[str]":
+    """The filenames that would actually run, on this platform.
+
+    Windows has no execute bit, so os.access(X_OK) tells you only that a
+    file exists: an extensionless file called "node" would be accepted
+    and then fail to start, because CreateProcess runs .exe, .cmd and
+    .bat and nothing else. npm in particular is a .cmd shim, so the
+    extensions are not optional -- and they are tried before anything
+    else, since a stray data file named "npm" must never outrank
+    npm.cmd.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows:
+        return [name]
+    # PATHEXT is semicolon-separated on Windows always; os.pathsep is
+    # the right separator only when this is running there, which it may
+    # not be -- the Windows branch is exercised from macOS and Linux.
+    extensions = [
+        ext.strip() for ext in os.environ.get(
+            "PATHEXT", ".COM;.EXE;.BAT;.CMD"
+        ).split(";") if ext.strip()
+    ]
+    preferred = [".EXE", ".CMD", ".BAT", ".COM"]
+    ordered = [e for e in preferred if e in {x.upper() for x in extensions}]
+    ordered += [e.upper() for e in extensions if e.upper() not in preferred]
+    return [f"{name}{ext.lower()}" for ext in ordered]
+
+
 def find_executable(name: str) -> Optional[Path]:
     """Locate a Node-family executable: PATH first, then where it hides."""
-    names = [name, f"{name}.cmd", f"{name}.exe"] if os.name == "nt" else [name]
+    names = executable_names(name)
     for candidate in names:
         found = shutil.which(candidate)
         if found:

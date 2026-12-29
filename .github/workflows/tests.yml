@@ -1,0 +1,58 @@
+# The validation suite on all three platforms.
+#
+# Until this existed, the suite ran on one developer's macOS laptop and
+# nothing else: the Windows workflows check three specific files and the
+# enrichment job runs a benchmark, not the unit tests. Portability
+# faults therefore reached main unnoticed -- a test asserting POSIX mode
+# bits, a lookup that accepted an extensionless file as an executable --
+# and were found by reading rather than by failing.
+#
+# Public repositories get Actions minutes at no cost, so this runs on
+# every push rather than on dispatch.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  suite:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      # Every platform reports, rather than the first failure hiding the
+      # others -- the interesting case is "Windows only" or "Linux only".
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Wheels only, no conda: this job is about whether the Python code
+      # is portable, not about the scientific stack, and every module the
+      # suite imports defers its heavy imports into the functions that
+      # need them. Tests that need a backend skip when it is absent.
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest numpy rdkit fastapi
+
+      - name: Run the validation suite
+        run: python -m pytest validation -q --tb=short
+
+      # Reported separately so a stale committed bundle is not mistaken
+      # for a code failure. Node is on the hosted runners already.
+      - name: Is the browser bundle current?
+        run: python -m vinakit build-app --check

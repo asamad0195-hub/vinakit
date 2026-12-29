@@ -60,10 +60,32 @@ def test_a_saved_key_comes_back(private_home):
     assert mk.read_saved_key() == "ABC123"
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows has no POSIX mode bits: chmod there toggles the "
+    "read-only flag and nothing else, so 0600 is unreachable. The key "
+    "file is left at whatever the user's profile grants, which is "
+    "typically owner-only on a single-user machine but is not enforced "
+    "by us -- see test_the_key_file_is_not_world_readable_where_that_"
+    "means_anything below.",
+)
 def test_a_saved_key_is_readable_only_by_its_owner(private_home):
     path = mk.save_key("ABC123")
     mode = stat.S_IMODE(path.stat().st_mode)
     assert mode == 0o600, f"expected 0600, got {mode:o}"
+
+
+def test_the_key_file_is_not_world_readable_where_that_means_anything(
+    private_home,
+):
+    # Phrased so it says something true on every platform: on POSIX the
+    # group and other bits must be clear; on Windows there are no such
+    # bits to check and the file simply has to exist where it was put.
+    path = mk.save_key("ABC123")
+    assert path.is_file()
+    if os.name != "nt":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        assert not mode & 0o077, f"group/other bits set: {mode:o}"
 
 
 def test_surrounding_whitespace_is_not_part_of_the_key(private_home):

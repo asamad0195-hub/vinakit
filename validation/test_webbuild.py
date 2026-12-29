@@ -175,3 +175,66 @@ def test_building_without_node_says_where_it_looked(monkeypatch, tmp_path):
     monkeypatch.setattr(webbuild, "find_node", lambda: None)
     with pytest.raises(webbuild.BuildError, match="conda install"):
         webbuild.build()
+
+
+# --- Windows, simulated ----------------------------------------------------
+#
+# These run on every platform: they drive the naming logic directly rather
+# than relying on the host being Windows, which is the only way the macOS
+# and Linux machines this is developed on can catch a Windows regression.
+
+
+def test_windows_requires_an_executable_extension(monkeypatch):
+    # Windows has no execute bit, so os.access(X_OK) says only that a
+    # file exists. A bare "node" would be accepted and then fail to
+    # start, because CreateProcess runs .exe, .cmd and .bat.
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    assert "node" not in webbuild.executable_names("node", windows=True)
+
+
+def test_windows_prefers_exe_then_cmd(monkeypatch):
+    # npm ships as a .cmd shim, so .cmd has to be in the list; .exe is
+    # tried first because a real binary beats a batch wrapper.
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+    names = webbuild.executable_names("npm", windows=True)
+    assert names[0] == "npm.exe"
+    assert "npm.cmd" in names
+    assert names.index("npm.cmd") < names.index("npm.bat")
+
+
+def test_windows_honours_a_customised_pathext(monkeypatch):
+    monkeypatch.setenv("PATHEXT", ".EXE;.PS1")
+    names = webbuild.executable_names("node", windows=True)
+    assert "node.ps1" in names
+
+
+def test_windows_falls_back_when_pathext_is_unset(monkeypatch):
+    monkeypatch.delenv("PATHEXT", raising=False)
+    names = webbuild.executable_names("node", windows=True)
+    assert "node.exe" in names and "node.cmd" in names
+
+
+def test_posix_uses_the_bare_name():
+    assert webbuild.executable_names("node", windows=False) == ["node"]
+
+
+def test_windows_searches_the_environments_scripts_directory():
+    # <env>\python.exe, so the interpreter's own directory is the
+    # environment root and the shims live in <env>\Scripts.
+    dirs = webbuild._candidate_dirs(windows=True)
+    root = Path(sys.executable).parent
+    assert dirs[0] == root
+    assert root / "Scripts" in dirs
+
+
+def test_windows_looks_in_program_files(monkeypatch):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    assert any("nodejs" in str(d)
+               for d in webbuild._candidate_dirs(windows=True))
+
+
+def test_no_posix_paths_are_searched_on_windows():
+    # /usr/local/bin on Windows is not merely useless, it is a path that
+    # can exist under a drive root and hand back something unrelated.
+    assert not any(str(d).startswith("/usr") or str(d).startswith("/opt")
+                   for d in webbuild._candidate_dirs(windows=True))
